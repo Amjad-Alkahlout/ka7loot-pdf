@@ -117,7 +117,13 @@ class UploadModuleFeatureTest extends TestCase
                 'status',
                 'tool',
                 'expires_at',
-                'limits' => ['max_files', 'max_total_bytes', 'max_file_bytes'],
+                'limits' => [
+                    'max_files',
+                    'max_total_bytes',
+                    'max_file_bytes',
+                    'thumbnails_enabled',
+                    'thumbnail_poll_timeout_seconds',
+                ],
             ])
             ->assertJson([
                 'status' => 'open',
@@ -1418,5 +1424,34 @@ class UploadModuleFeatureTest extends TestCase
         $res9 = $putHeic('f-pdf-renamed', $pdfContent, 'spoofed.heic');
         $res9->assertStatus(422);
         $this->assertContains($res9->json('error_code'), ['unsupported_mime', 'extension_mime_mismatch']);
+    }
+
+    public function test_session_creation_exposes_thumbnail_limits(): void
+    {
+        // 1. heic_to_pdf has thumbnails_enabled = true
+        $heicRes = $this->guestCall('POST', '/uploads/sessions', [
+            'tool' => 'heic_to_pdf',
+        ], ['HTTP_ACCEPT' => 'application/json']);
+
+        $heicRes->assertStatus(201)
+            ->assertJson([
+                'limits' => [
+                    'thumbnails_enabled' => true,
+                    'thumbnail_poll_timeout_seconds' => 240,
+                ],
+            ]);
+
+        // 2. merge_pdf has thumbnails_enabled = false
+        $mergeRes = $this->guestCall('POST', '/uploads/sessions', [
+            'tool' => 'merge_pdf',
+        ], ['HTTP_ACCEPT' => 'application/json']);
+
+        $mergeRes->assertStatus(201)
+            ->assertJson([
+                'limits' => [
+                    'thumbnails_enabled' => false,
+                    'thumbnail_poll_timeout_seconds' => 240,
+                ],
+            ]);
     }
 }

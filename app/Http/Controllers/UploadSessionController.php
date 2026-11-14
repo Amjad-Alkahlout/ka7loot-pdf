@@ -56,6 +56,13 @@ class UploadSessionController extends Controller
             ], 422);
         }
 
+        $thumbnailsEnabled = in_array(
+            $session->tool,
+            config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf']),
+            true
+        );
+        $thumbnailPollTimeoutSeconds = (int) config('uploads.thumbnails.poll_timeout_seconds', 240);
+
         return response()->json([
             'id' => (string) $session->id,
             'status' => $session->status,
@@ -65,6 +72,8 @@ class UploadSessionController extends Controller
                 'max_files' => (int) $session->max_files,
                 'max_total_bytes' => (int) $session->max_total_bytes,
                 'max_file_bytes' => (int) $session->max_file_bytes,
+                'thumbnails_enabled' => $thumbnailsEnabled,
+                'thumbnail_poll_timeout_seconds' => $thumbnailPollTimeoutSeconds,
             ],
         ], 201);
     }
