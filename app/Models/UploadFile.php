@@ -43,11 +43,14 @@ class UploadFile extends Model
         'error_code',
         'storage_path',
         'thumb_status',
+        'attempt_token',
+        'last_progress_at',
     ];
 
     protected $casts = [
         'declared_size' => 'integer',
         'stored_size' => 'integer',
+        'last_progress_at' => 'datetime',
     ];
 
     public function session(): BelongsTo
