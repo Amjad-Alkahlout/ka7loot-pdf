@@ -751,6 +751,8 @@ class UploadModuleFeatureTest extends TestCase
             ]);
 
         $this->assertCount(1, $manifest->json('files'));
+        $this->assertSame('doc.pdf', $manifest->json('files.0.original_name'));
+        $this->assertSame(strlen($content), $manifest->json('files.0.size'));
 
         // DELETE file
         $this->guestDelete("/uploads/sessions/{$session->id}/files/client-file-manifest")
@@ -1437,7 +1439,7 @@ class UploadModuleFeatureTest extends TestCase
             ->assertJson([
                 'limits' => [
                     'thumbnails_enabled' => true,
-                    'thumbnail_poll_timeout_seconds' => 240,
+                    'thumbnail_poll_timeout_seconds' => 45,
                 ],
             ]);
 
@@ -1450,7 +1452,7 @@ class UploadModuleFeatureTest extends TestCase
             ->assertJson([
                 'limits' => [
                     'thumbnails_enabled' => false,
-                    'thumbnail_poll_timeout_seconds' => 240,
+                    'thumbnail_poll_timeout_seconds' => 45,
                 ],
             ]);
     }

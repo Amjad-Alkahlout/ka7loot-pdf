@@ -61,7 +61,7 @@ class UploadSessionController extends Controller
             config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf']),
             true
         );
-        $thumbnailPollTimeoutSeconds = (int) config('uploads.thumbnails.poll_timeout_seconds', 240);
+        $thumbnailPollTimeoutSeconds = (int) config('uploads.thumbnails.poll_timeout_seconds', 45);
 
         return response()->json([
             'id' => (string) $session->id,
@@ -118,6 +118,7 @@ class UploadSessionController extends Controller
                 'id' => (string) $file->id,
                 'client_file_id' => (string) $file->client_file_id,
                 'original_name' => (string) $file->original_name,
+                'size' => (int) ($file->stored_size ?? $file->declared_size ?? 0),
                 'status' => (string) $file->status,
                 'declared_size' => $file->declared_size !== null ? (int) $file->declared_size : null,
                 'stored_size' => $file->stored_size !== null ? (int) $file->stored_size : null,
