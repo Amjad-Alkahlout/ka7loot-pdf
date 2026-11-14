@@ -81,5 +81,10 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('account-deletion', function (Request $request) {
             return Limit::perMinute(3)->by($request->user()?->id ?: $request->ip());
         });
+
+        RateLimiter::for('uploads', function (Request $request) {
+            $key = $request->user()?->id ?: (string) ($request->session()->getId() ?: $request->ip());
+            return Limit::perMinute(120)->by($key);
+        });
     }
 }

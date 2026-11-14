@@ -1,11 +1,12 @@
 <?php
 
-use App\Http\Controllers\FileDownloadController;
-use App\Http\Controllers\ClerkAuthController;
 use App\Http\Controllers\AccountController;
-use App\Http\Controllers\PublicShareDownloadController;
+use App\Http\Controllers\ClerkAuthController;
+use App\Http\Controllers\FileDownloadController;
 use App\Http\Controllers\HeicPreviewController;
 use App\Http\Controllers\PdfPreviewController;
+use App\Http\Controllers\PublicShareDownloadController;
+use App\Http\Controllers\UploadSessionController;
 use App\Livewire\Tools\ChangeImageBackgroundComponent;
 use App\Livewire\Tools\CompressImageComponent;
 use App\Livewire\Tools\CompressPdfComponent;
@@ -198,3 +199,15 @@ Route::post('/s/{token}/revoke', [PublicShareDownloadController::class, 'revoke'
 // Locale Switcher
 Route::get('/lang/{locale}', [FileDownloadController::class, 'switchLocale'])
     ->name('locale.switch');
+
+// Isolated Upload Module Endpoints
+Route::prefix('uploads')
+    ->middleware(['web', 'throttle:uploads'])
+    ->group(function () {
+        Route::post('/sessions', [UploadSessionController::class, 'store'])->name('uploads.sessions.store');
+        Route::get('/sessions/{session}', [UploadSessionController::class, 'show'])->name('uploads.sessions.show');
+        Route::put('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'uploadFile'])->name('uploads.sessions.files.upload');
+        Route::delete('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'deleteFile'])->name('uploads.sessions.files.destroy');
+        Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
+    });
+
