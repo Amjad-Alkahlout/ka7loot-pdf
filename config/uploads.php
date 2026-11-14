@@ -1,0 +1,95 @@
+<?php
+
+$pdfKb = (int) env('FP_MAX_PDF_SIZE_KB', 51200);
+$imageKb = (int) env('FP_MAX_IMAGE_SIZE_KB', 25600);
+$batchFiles = (int) env('FP_MAX_BATCH_FILES', 50);
+$totalBatchKb = (int) env('FP_MAX_TOTAL_BATCH_KB', 102400);
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Dedicated Upload Storage Configuration
+    |--------------------------------------------------------------------------
+    |
+    | Disk, directory path, and retention TTL values for isolated uploads.
+    |
+    */
+    'disk' => env('UPLOADS_DISK', 'local'),
+    'directory' => env('UPLOADS_DIRECTORY', 'uploads'),
+    'session_ttl_minutes' => (int) env('UPLOADS_SESSION_TTL_MINUTES', 120),
+    'part_ttl_minutes' => (int) env('UPLOADS_PART_TTL_MINUTES', 30),
+    'orphan_grace_minutes' => (int) env('UPLOADS_ORPHAN_GRACE_MINUTES', 60),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Per-Tool Upload Profiles
+    |--------------------------------------------------------------------------
+    |
+    | Size, count, and format rules configured per tool profile.
+    |
+    */
+    'profiles' => [
+        'heic_to_pdf' => [
+            'allowed_extensions' => ['heic', 'heif'],
+            'allowed_mimes' => [
+                'image/heic',
+                'image/heif',
+                'image/heic-sequence',
+                'image/heif-sequence',
+            ],
+            'max_files' => $batchFiles,
+            'max_total_bytes' => $totalBatchKb * 1024,
+            'max_file_bytes' => $imageKb * 1024,
+        ],
+
+        'jpg_to_pdf' => [
+            'allowed_extensions' => ['jpg', 'jpeg', 'png', 'webp'],
+            'allowed_mimes' => [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+            ],
+            'max_files' => $batchFiles,
+            'max_total_bytes' => $totalBatchKb * 1024,
+            'max_file_bytes' => $imageKb * 1024,
+        ],
+
+        'merge_pdf' => [
+            'allowed_extensions' => ['pdf'],
+            'allowed_mimes' => [
+                'application/pdf',
+            ],
+            'max_files' => $batchFiles,
+            'max_total_bytes' => $totalBatchKb * 1024,
+            'max_file_bytes' => $pdfKb * 1024,
+        ],
+
+        'compress_pdf' => [
+            'allowed_extensions' => ['pdf'],
+            'allowed_mimes' => [
+                'application/pdf',
+            ],
+            'max_files' => 1,
+            'max_total_bytes' => $pdfKb * 1024,
+            'max_file_bytes' => $pdfKb * 1024,
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Upload Driver Flags
+    |--------------------------------------------------------------------------
+    |
+    | Per-tool feature flags to enable gradual migration from Livewire native
+    | temporary uploads to the dedicated upload module.
+    |
+    */
+    'drivers' => [
+        'heic_to_pdf' => env('UPLOADS_DRIVER_HEIC_TO_PDF', 'livewire'),
+        'jpg_to_pdf' => env('UPLOADS_DRIVER_JPG_TO_PDF', 'livewire'),
+        'merge_pdf' => env('UPLOADS_DRIVER_MERGE_PDF', 'livewire'),
+        'compress_pdf' => env('UPLOADS_DRIVER_COMPRESS_PDF', 'livewire'),
+    ],
+
+];
