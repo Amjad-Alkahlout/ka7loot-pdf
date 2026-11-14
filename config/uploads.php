@@ -18,9 +18,10 @@ return [
     'disk' => env('UPLOADS_DISK', 'local'),
     'directory' => env('UPLOADS_DIRECTORY', 'uploads'),
     'session_ttl_minutes' => (int) env('UPLOADS_SESSION_TTL_MINUTES', 120),
+    'consuming_ttl_minutes' => (int) env('UPLOADS_CONSUMING_TTL_MINUTES', 360),
     'part_ttl_minutes' => (int) env('UPLOADS_PART_TTL_MINUTES', 30),
     'orphan_grace_minutes' => (int) env('UPLOADS_ORPHAN_GRACE_MINUTES', 60),
-    'uploading_stale_seconds' => (int) env('UPLOADS_STALE_SECONDS', 120),
+    'uploading_stale_seconds' => (int) env('UPLOADS_UPLOADING_STALE_SECONDS', 180),
 
     /*
     |--------------------------------------------------------------------------

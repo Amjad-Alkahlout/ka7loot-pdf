@@ -187,33 +187,46 @@ class UploadSessionController extends Controller
                 }
 
                 if ($existing->status === UploadFile::STATUS_UPLOADING) {
-                    $staleSeconds = (int) config('uploads.uploading_stale_seconds', 120);
-                    $isStale = $existing->updated_at && $existing->updated_at->lt(now()->subSeconds($staleSeconds));
+                    $staleSeconds = (int) config('uploads.uploading_stale_seconds', 180);
+                    $lastProgress = $existing->last_progress_at ?? $existing->updated_at;
+                    $isStale = $lastProgress && $lastProgress->lt(now()->subSeconds($staleSeconds));
 
                     if (! $isStale) {
                         return ['type' => 'in_progress'];
                     }
 
-                    // Stale reservation takeover: reclaim abandoned reservation
-                    $existing->update([
-                        'original_name' => $originalName,
-                        'declared_size' => $contentLength,
-                        'updated_at' => now(),
-                    ]);
-
-                    $stalePart = config('uploads.directory', 'uploads').'/'.$lockedSession->id.'/'.$existing->id.'.part';
-                    Storage::disk(config('uploads.disk', 'local'))->delete($stalePart);
-
+                    // Quota checks for takeover without double counting $existing
                     $otherActiveFiles = UploadFile::where('upload_session_id', $lockedSession->id)
                         ->where('id', '!=', $existing->id)
                         ->whereIn('status', [UploadFile::STATUS_STORED, UploadFile::STATUS_UPLOADING])
                         ->get();
+
+                    if ($contentLength > (int) $lockedSession->max_file_bytes) {
+                        return ['type' => 'quota_file_too_large'];
+                    }
+
                     $otherBytes = (int) $otherActiveFiles->sum(fn ($f) => $f->stored_size ?? $f->declared_size ?? 0);
+                    if ($otherBytes + $contentLength > (int) $lockedSession->max_total_bytes) {
+                        return ['type' => 'quota_total_bytes_exceeded'];
+                    }
+
+                    $attemptToken = bin2hex(random_bytes(32));
+
+                    // Stale reservation takeover: reclaim abandoned reservation
+                    $existing->update([
+                        'original_name' => $originalName,
+                        'declared_size' => $contentLength,
+                        'attempt_token' => $attemptToken,
+                        'last_progress_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+
                     $remainingSessionBytes = (int) $lockedSession->max_total_bytes - $otherBytes;
 
                     return [
                         'type' => 'reserved',
                         'file' => $existing,
+                        'attempt_token' => $attemptToken,
                         'remaining_session_bytes' => $remainingSessionBytes,
                     ];
                 }
@@ -243,18 +256,22 @@ class UploadSessionController extends Controller
             }
 
             $remainingSessionBytes = (int) $lockedSession->max_total_bytes - $currentActiveBytes;
+            $attemptToken = bin2hex(random_bytes(32));
 
             $fileRecord = UploadFile::create([
                 'upload_session_id' => $lockedSession->id,
                 'client_file_id' => $clientFileId,
+                'attempt_token' => $attemptToken,
                 'original_name' => $originalName,
                 'declared_size' => $contentLength,
                 'status' => UploadFile::STATUS_UPLOADING,
+                'last_progress_at' => now(),
             ]);
 
             return [
                 'type' => 'reserved',
                 'file' => $fileRecord,
+                'attempt_token' => $attemptToken,
                 'remaining_session_bytes' => $remainingSessionBytes,
             ];
         });
@@ -325,11 +342,12 @@ class UploadSessionController extends Controller
 
         /** @var UploadFile $fileRecord */
         $fileRecord = $reservationResult['file'];
+        $attemptToken = $reservationResult['attempt_token'];
         $remainingSessionBytes = $reservationResult['remaining_session_bytes'];
 
-        // 3. Stream raw php://input to disk (.part)
+        // 3. Stream raw php://input to disk ({fileId}.{token}.part)
         $disk->makeDirectory($directory);
-        $partRelativePath = $directory.'/'.$fileRecord->id.'.part';
+        $partRelativePath = $directory.'/'.$fileRecord->id.'.'.$attemptToken.'.part';
         $binRelativePath = $directory.'/'.$fileRecord->id.'.bin';
         $absolutePartPath = $disk->path($partRelativePath);
         $absoluteBinPath = $disk->path($binRelativePath);
@@ -348,6 +366,8 @@ class UploadSessionController extends Controller
 
         $bytesWritten = 0;
         $quotaAborted = false;
+        $ownershipLost = false;
+        $lastProgressUpdate = time();
 
         try {
             while (! feof($inputStream)) {
@@ -364,12 +384,38 @@ class UploadSessionController extends Controller
                 }
 
                 fwrite($partHandle, $chunk);
+
+                // Update last_progress_at at most every 5 seconds
+                if (time() - $lastProgressUpdate >= 5) {
+                    $affected = DB::table('upload_files')
+                        ->where('id', $fileRecord->id)
+                        ->where('attempt_token', $attemptToken)
+                        ->update([
+                            'last_progress_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+
+                    if ($affected === 0) {
+                        $ownershipLost = true;
+                        break;
+                    }
+                    $lastProgressUpdate = time();
+                }
             }
         } finally {
             fclose($partHandle);
             if (is_resource($inputStream)) {
                 fclose($inputStream);
             }
+        }
+
+        if ($ownershipLost) {
+            @unlink($absolutePartPath);
+
+            return response()->json([
+                'error_code' => 'reservation_lost',
+                'message' => 'Upload reservation was superseded by another attempt.',
+            ], 409);
         }
 
         if ($quotaAborted) {
@@ -387,7 +433,10 @@ class UploadSessionController extends Controller
 
         if ($bytesWritten !== $contentLength) {
             @unlink($absolutePartPath);
-            $fileRecord->delete();
+            DB::table('upload_files')
+                ->where('id', $fileRecord->id)
+                ->where('attempt_token', $attemptToken)
+                ->delete();
 
             return response()->json([
                 'error_code' => 'content_length_mismatch',
@@ -412,18 +461,38 @@ class UploadSessionController extends Controller
             ], 422);
         }
 
-        // 5. Atomic rename and finalize record
-        @rename($absolutePartPath, $absoluteBinPath);
+        // 5. Atomic rename and finalize record inside transaction
+        $finalized = DB::transaction(function () use ($fileRecord, $attemptToken, $validation, $binRelativePath, $absolutePartPath, $absoluteBinPath) {
+            /** @var UploadFile|null $lockedFile */
+            $lockedFile = UploadFile::where('id', $fileRecord->id)->lockForUpdate()->first();
+            if (! $lockedFile || $lockedFile->status !== UploadFile::STATUS_UPLOADING || $lockedFile->attempt_token !== $attemptToken) {
+                return false;
+            }
 
-        $fileRecord->update([
-            'status' => UploadFile::STATUS_STORED,
-            'stored_size' => $validation['size'],
-            'detected_mime' => $validation['mime'],
-            'sha256' => $validation['sha256'] ?? null,
-            'storage_path' => $binRelativePath,
-            'error_code' => null,
-        ]);
+            @rename($absolutePartPath, $absoluteBinPath);
 
+            $lockedFile->update([
+                'status' => UploadFile::STATUS_STORED,
+                'stored_size' => $validation['size'],
+                'detected_mime' => $validation['mime'],
+                'sha256' => $validation['sha256'] ?? null,
+                'storage_path' => $binRelativePath,
+                'error_code' => null,
+            ]);
+
+            return true;
+        });
+
+        if (! $finalized) {
+            @unlink($absolutePartPath);
+
+            return response()->json([
+                'error_code' => 'reservation_lost',
+                'message' => 'Upload reservation was superseded by another attempt.',
+            ], 409);
+        }
+
+        $fileRecord->refresh();
         $this->sessionService->touch($session);
 
         return response()->json([

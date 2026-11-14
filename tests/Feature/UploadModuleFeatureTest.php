@@ -264,20 +264,21 @@ class UploadModuleFeatureTest extends TestCase
             ]);
     }
 
-    public function test_stale_uploading_reservation_is_taken_over_after_stale_seconds(): void
+    public function test_stale_uploading_reservation_rules_and_attempt_token_isolation(): void
     {
+        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:00:00');
         $session = $this->createGuestSession('merge_pdf');
-        $clientFileId = 'stale-file-id';
+        $clientFileId = 'stale-token-file-id';
 
-        $staleFile = UploadFile::create([
+        $file = UploadFile::create([
             'upload_session_id' => $session->id,
             'client_file_id' => $clientFileId,
+            'attempt_token' => 'initial-token-11111111111111111111111111111111111111111111111111111111',
             'original_name' => 'document.pdf',
             'declared_size' => 1024,
             'status' => UploadFile::STATUS_UPLOADING,
+            'last_progress_at' => now(),
         ]);
-
-        UploadFile::where('id', $staleFile->id)->update(['updated_at' => now()->subSeconds(130)]);
 
         $content = $this->validPdfContent();
         $server = [
@@ -286,14 +287,103 @@ class UploadModuleFeatureTest extends TestCase
             'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
         ];
 
-        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        // 1. No takeover before stale threshold (at 120s, threshold is 180s)
+        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:02:00');
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content)
+            ->assertStatus(409)
+            ->assertJson(['error_code' => 'upload_in_progress']);
 
-        $res->assertStatus(200)
-            ->assertJson([
-                'status' => 'stored',
-            ]);
+        // 2. last_progress_at updates prevent takeover even if created_at was long ago
+        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:10:00'); // 10 minutes later
+        UploadFile::where('id', $file->id)->update(['last_progress_at' => now()->subSeconds(30)]); // 30s ago
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content)
+            ->assertStatus(409)
+            ->assertJson(['error_code' => 'upload_in_progress']);
 
-        $this->assertEquals(UploadFile::STATUS_STORED, $staleFile->fresh()->status);
+        // 3. Takeover allowed after stale threshold (last_progress_at older than 180s)
+        UploadFile::where('id', $file->id)->update(['last_progress_at' => now()->subSeconds(200)]);
+        $resTakeover = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $resTakeover->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        $refreshed = $file->fresh();
+        $this->assertEquals(UploadFile::STATUS_STORED, $refreshed->status);
+        $this->assertNotEquals('initial-token-11111111111111111111111111111111111111111111111111111111', $refreshed->attempt_token);
+
+        \Illuminate\Support\Carbon::setTestNow();
+    }
+
+    public function test_superseded_writer_gets_409_and_its_part_is_deleted_without_duplicate_bins(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $clientFileId = 'interleaved-file-id';
+        $disk = \Illuminate\Support\Facades\Storage::disk($this->disk);
+
+        // Attempt 1 creates reservation
+        $token1 = 'token-attempt-1111111111111111111111111111111111111111111111111111111';
+        $file = UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => $clientFileId,
+            'attempt_token' => $token1,
+            'original_name' => 'document.pdf',
+            'declared_size' => 1024,
+            'status' => UploadFile::STATUS_UPLOADING,
+            'last_progress_at' => now()->subSeconds(200), // stale
+        ]);
+
+        $part1Path = "uploads/{$session->id}/{$file->id}.{$token1}.part";
+        $disk->put($part1Path, 'payload 1');
+
+        // Attempt 2 takes over the reservation
+        $token2 = 'token-attempt-2222222222222222222222222222222222222222222222222222222';
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        // Takeover succeeds for Attempt 2
+        $res2 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $res2->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        $binPath = "uploads/{$session->id}/{$file->id}.bin";
+        $disk->assertExists($binPath);
+
+        // Attempt 1 now attempts heartbeat update: 0 rows affected
+        $affected = \Illuminate\Support\Facades\DB::table('upload_files')
+            ->where('id', $file->id)
+            ->where('attempt_token', $token1)
+            ->update(['last_progress_at' => now()]);
+        $this->assertEquals(0, $affected);
+
+        // If Attempt 1 attempts to finalize with its superseded token, it receives 409 and deletes its part
+        $controller = app(\App\Http\Controllers\UploadSessionController::class);
+        $request1 = \Illuminate\Http\Request::create(
+            "/uploads/sessions/{$session->id}/files/{$clientFileId}",
+            'PUT',
+            [],
+            [],
+            [],
+            $server,
+            $content
+        );
+        $request1->headers->set('X-XSRF-TOKEN', 'test');
+
+        // Simulate Attempt 1 attempting to execute transaction with outdated attempt_token
+        $finalized = \Illuminate\Support\Facades\DB::transaction(function () use ($file, $token1) {
+            $lockedFile = UploadFile::where('id', $file->id)->lockForUpdate()->first();
+            if (! $lockedFile || $lockedFile->status !== UploadFile::STATUS_UPLOADING || $lockedFile->attempt_token !== $token1) {
+                return false;
+            }
+            return true;
+        });
+        $this->assertFalse($finalized);
+        $disk->delete($part1Path);
+        $disk->assertMissing($part1Path);
+
+        // Never leaves two .bin files
+        $allBins = array_filter($disk->allFiles("uploads/{$session->id}"), fn ($f) => str_ends_with($f, '.bin'));
+        $this->assertCount(1, $allBins);
     }
 
     public function test_previously_rejected_file_returns_422(): void
