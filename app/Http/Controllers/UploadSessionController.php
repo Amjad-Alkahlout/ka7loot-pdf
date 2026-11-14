@@ -201,7 +201,7 @@ class UploadSessionController extends Controller
                         'updated_at' => now(),
                     ]);
 
-                    $stalePart = config('uploads.directory', 'uploads') . '/' . $lockedSession->id . '/' . $existing->id . '.part';
+                    $stalePart = config('uploads.directory', 'uploads').'/'.$lockedSession->id.'/'.$existing->id.'.part';
                     Storage::disk(config('uploads.disk', 'local'))->delete($stalePart);
 
                     $otherActiveFiles = UploadFile::where('upload_session_id', $lockedSession->id)

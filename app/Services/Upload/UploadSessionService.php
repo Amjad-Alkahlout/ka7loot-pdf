@@ -39,7 +39,8 @@ class UploadSessionService
     /**
      * Create an upload session with snapshotted tool profile limits.
      *
-     * @param array{user_id: int|null, guest_key: string|null} $owner
+     * @param  array{user_id: int|null, guest_key: string|null}  $owner
+     *
      * @throws InvalidArgumentException
      */
     public function createSession(string $tool, array $owner, ?int $declaredCount = null, ?int $declaredBytes = null): UploadSession
@@ -105,7 +106,8 @@ class UploadSessionService
      * Atomically transition session from open to consuming.
      * Prevents race conditions and double-submits.
      *
-     * @param array<string> $orderedIds
+     * @param  array<string>  $orderedIds
+     *
      * @throws RuntimeException
      */
     public function claimForProcessing(UploadSession $session, array $orderedIds = []): bool

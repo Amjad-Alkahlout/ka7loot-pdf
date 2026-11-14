@@ -11,16 +11,23 @@ class UploadFile extends Model
     use HasUuids;
 
     public const STATUS_UPLOADING = 'uploading';
+
     public const STATUS_STORED = 'stored';
+
     public const STATUS_REJECTED = 'rejected';
+
     public const STATUS_CONSUMED = 'consumed';
 
     public const THUMB_NONE = 'none';
+
     public const THUMB_PENDING = 'pending';
+
     public const THUMB_READY = 'ready';
+
     public const THUMB_FAILED = 'failed';
 
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [

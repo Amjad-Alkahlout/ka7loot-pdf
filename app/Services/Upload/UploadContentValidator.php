@@ -7,8 +7,8 @@ class UploadContentValidator
     /**
      * Validate an uploaded file at an absolute filesystem path against a tool profile.
      *
-     * @param string $path Absolute filesystem path to stored file
-     * @param string $originalFilename Client-provided original file name
+     * @param  string  $path  Absolute filesystem path to stored file
+     * @param  string  $originalFilename  Client-provided original file name
      * @param array{
      *     allowed_extensions: array<string>,
      *     allowed_mimes: array<string>,

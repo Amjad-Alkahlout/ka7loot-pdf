@@ -12,11 +12,15 @@ class UploadSession extends Model
     use HasUuids;
 
     public const STATUS_OPEN = 'open';
+
     public const STATUS_CONSUMING = 'consuming';
+
     public const STATUS_CONSUMED = 'consumed';
+
     public const STATUS_EXPIRED = 'expired';
 
     protected $keyType = 'string';
+
     public $incrementing = false;
 
     protected $fillable = [

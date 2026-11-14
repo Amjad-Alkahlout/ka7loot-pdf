@@ -9,6 +9,7 @@ use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
 use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -699,8 +700,8 @@ class UploadModuleFeatureTest extends TestCase
     {
         $this->app->detectEnvironment(fn () => 'production');
 
-        \Illuminate\Support\Facades\Schema::dropIfExists('upload_files');
-        \Illuminate\Support\Facades\Schema::dropIfExists('upload_sessions');
+        Schema::dropIfExists('upload_files');
+        Schema::dropIfExists('upload_sessions');
 
         $this->artisan('app:cleanup-uploads')
             ->assertFailed()
