@@ -38,10 +38,12 @@ class CleanupUploadsCommand extends Command
         $baseDir = config('uploads.directory', 'uploads');
 
         $partTtlMinutes = (int) config('uploads.part_ttl_minutes', 30);
+        $consumingTtlMinutes = (int) config('uploads.consuming_ttl_minutes', 360);
         $orphanGraceMinutes = (int) config('uploads.orphan_grace_minutes', 60);
 
         $stalePartsCount = 0;
         $expiredSessionsCount = 0;
+        $stuckConsumingSessionsCount = 0;
         $consumedSessionsCount = 0;
         $orphanDiskFilesCount = 0;
         $missingDbFilesCount = 0;
@@ -63,7 +65,7 @@ class CleanupUploadsCommand extends Command
                         $disk->delete($filePath);
 
                         // If an uploading reservation row exists for this file, clean it up
-                        $fileId = pathinfo($filePath, PATHINFO_FILENAME);
+                        $fileId = explode('.', basename($filePath))[0];
                         UploadFile::where('id', $fileId)
                             ->where('status', UploadFile::STATUS_UPLOADING)
                             ->delete();
@@ -87,7 +89,22 @@ class CleanupUploadsCommand extends Command
             }
         }
 
-        // 3. Delete consumed sessions past 10-minute grace period
+        // 3. Delete stuck consuming sessions past consuming_ttl_minutes
+        $stuckConsumingSessions = UploadSession::where('status', UploadSession::STATUS_CONSUMING)
+            ->where('updated_at', '<', now()->subMinutes($consumingTtlMinutes))
+            ->get();
+
+        foreach ($stuckConsumingSessions as $session) {
+            $stuckConsumingSessionsCount++;
+            if (! $isDryRun) {
+                $sessionDir = $baseDir.'/'.$session->id;
+                $disk->deleteDirectory($sessionDir);
+                $session->files()->delete();
+                $session->delete();
+            }
+        }
+
+        // 4. Delete consumed sessions past 10-minute grace period
         $consumedSessions = UploadSession::where('status', UploadSession::STATUS_CONSUMED)
             ->where('updated_at', '<', now()->subMinutes(10))
             ->get();
@@ -102,7 +119,7 @@ class CleanupUploadsCommand extends Command
             }
         }
 
-        // 4. Orphan scan: Disk -> DB (files older than orphan_grace_minutes with no DB record)
+        // 5. Orphan scan: Disk -> DB (files older than orphan_grace_minutes with no DB record)
         if ($disk->exists($baseDir)) {
             $allDiskFiles = $disk->allFiles($baseDir);
             $orphanCutoff = now()->subMinutes($orphanGraceMinutes)->timestamp;
@@ -140,7 +157,7 @@ class CleanupUploadsCommand extends Command
             }
         }
 
-        // 5. Orphan scan: DB -> Disk (stored records whose file is missing on disk)
+        // 6. Orphan scan: DB -> Disk (stored records whose file is missing on disk)
         $storedFiles = UploadFile::where('status', UploadFile::STATUS_STORED)->get();
         foreach ($storedFiles as $storedFile) {
             $storagePath = (string) $storedFile->storage_path;
@@ -156,10 +173,11 @@ class CleanupUploadsCommand extends Command
         }
 
         $this->info(sprintf(
-            'Uploads cleanup %s: %d stale part files, %d expired sessions, %d consumed sessions, %d orphan disk files, %d missing database records processed.',
+            'Uploads cleanup %s: %d stale part files, %d expired sessions, %d stuck consuming sessions, %d consumed sessions, %d orphan disk files, %d missing database records processed.',
             $isDryRun ? 'simulated' : 'completed',
             $stalePartsCount,
             $expiredSessionsCount,
+            $stuckConsumingSessionsCount,
             $consumedSessionsCount,
             $orphanDiskFilesCount,
             $missingDbFilesCount

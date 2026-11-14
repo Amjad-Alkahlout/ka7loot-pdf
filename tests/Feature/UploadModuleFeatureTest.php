@@ -898,4 +898,59 @@ class UploadModuleFeatureTest extends TestCase
             ->assertFailed()
             ->expectsOutputToContain('Upload tables do not exist in production');
     }
+
+    public function test_cleanup_command_removes_stuck_consuming_sessions_older_than_ttl(): void
+    {
+        $disk = Storage::disk($this->disk);
+        $baseDir = config('uploads.directory', 'uploads');
+        $ttl = (int) config('uploads.consuming_ttl_minutes', 360);
+
+        // 1. Stuck consuming session (older than TTL)
+        $stuckSession = UploadSession::create([
+            'guest_key' => hash('sha256', 'guest-stuck'),
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_CONSUMING,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addHours(2),
+        ]);
+        UploadSession::where('id', $stuckSession->id)->update(['updated_at' => now()->subMinutes($ttl + 10)]);
+        $stuckFile = $baseDir."/{$stuckSession->id}/stuck.bin";
+        $disk->put($stuckFile, 'stuck payload');
+
+        // 2. Fresh consuming session (younger than TTL)
+        $freshSession = UploadSession::create([
+            'guest_key' => hash('sha256', 'guest-fresh'),
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_CONSUMING,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addHours(2),
+        ]);
+        UploadSession::where('id', $freshSession->id)->update(['updated_at' => now()->subMinutes(10)]);
+        $freshFile = $baseDir."/{$freshSession->id}/fresh.bin";
+        $disk->put($freshFile, 'fresh payload');
+
+        // 3. Dry run reports 1 stuck consuming session without deleting
+        $this->artisan('app:cleanup-uploads', ['--dry-run' => true])
+            ->assertSuccessful()
+            ->expectsOutputToContain('1 stuck consuming sessions');
+
+        $this->assertDatabaseHas('upload_sessions', ['id' => $stuckSession->id]);
+        $this->assertDatabaseHas('upload_sessions', ['id' => $freshSession->id]);
+        $disk->assertExists($stuckFile);
+        $disk->assertExists($freshFile);
+
+        // 4. Real cleanup prunes stuck session but preserves fresh session
+        $this->artisan('app:cleanup-uploads')
+            ->assertSuccessful()
+            ->expectsOutputToContain('1 stuck consuming sessions');
+
+        $this->assertDatabaseMissing('upload_sessions', ['id' => $stuckSession->id]);
+        $this->assertDatabaseHas('upload_sessions', ['id' => $freshSession->id]);
+        $disk->assertMissing($stuckFile);
+        $disk->assertExists($freshFile);
+    }
 }
