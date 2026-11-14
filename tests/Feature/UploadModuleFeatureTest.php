@@ -441,6 +441,107 @@ class UploadModuleFeatureTest extends TestCase
             ]);
     }
 
+    public function test_rejected_file_does_not_consume_file_or_byte_quota_allowing_50_valid_files(): void
+    {
+        $session = $this->createGuestSession('merge_pdf'); // max_files = 50
+        $this->assertEquals(50, $session->max_files);
+
+        // 1. One file is rejected (e.g. invalid extension)
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'rejected-initial-file',
+            'original_name' => 'bad.exe',
+            'declared_size' => 1024,
+            'status' => UploadFile::STATUS_REJECTED,
+            'error_code' => 'unsupported_extension',
+        ]);
+
+        // 2. Pre-fill 49 valid stored files
+        for ($i = 1; $i <= 49; $i++) {
+            UploadFile::create([
+                'upload_session_id' => $session->id,
+                'client_file_id' => "prefilled-file-{$i}",
+                'original_name' => "doc{$i}.pdf",
+                'declared_size' => 100,
+                'stored_size' => 100,
+                'status' => UploadFile::STATUS_STORED,
+                'storage_path' => "uploads/{$session->id}/doc{$i}.bin",
+            ]);
+        }
+
+        // Total rows in DB is now 50 (1 rejected + 49 stored).
+        $this->assertEquals(50, UploadFile::where('upload_session_id', $session->id)->count());
+
+        // 3. Upload the 50th valid file via PUT - must succeed because rejected does not consume file quota!
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('doc50.pdf'),
+        ];
+        $res50 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-50", [], $server, $content);
+        $res50->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        $this->assertEquals(51, UploadFile::where('upload_session_id', $session->id)->count());
+
+        // 4. The 51st valid file MUST be rejected because max_files (50) is reached
+        $res51 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-51", [], $server, $content);
+        $res51->assertStatus(422)->assertJson(['error_code' => 'max_files_exceeded']);
+    }
+
+    public function test_stale_takeover_does_not_double_count_bytes(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $session->update([
+            'max_total_bytes' => 1000,
+            'max_file_bytes' => 1000,
+        ]);
+
+        $content = $this->validPdfContent(); // 77 bytes
+        $contentLength = strlen($content);
+
+        // Active file 1 uses 100 bytes
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'other-active-file',
+            'original_name' => 'doc1.pdf',
+            'declared_size' => 100,
+            'stored_size' => 100,
+            'status' => UploadFile::STATUS_STORED,
+            'storage_path' => "uploads/{$session->id}/doc1.bin",
+        ]);
+
+        // Stale uploading file uses 800 bytes declared
+        $staleFile = UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'takeover-target',
+            'attempt_token' => 'stale-token-12345',
+            'original_name' => 'old.pdf',
+            'declared_size' => 800,
+            'status' => UploadFile::STATUS_UPLOADING,
+            'last_progress_at' => now()->subSeconds(200),
+        ]);
+
+        // Takeover with new content (77 bytes).
+        // If old declared 800 + new 77 + other 100 = 977 <= 1000, but what if new content was 850 bytes?
+        // Let's set new declared size = 850 bytes.
+        // If double counting occurred (800 old + 850 new + 100 other = 1750), it would fail quota (1000).
+        // Since old 800 is excluded, 850 new + 100 other = 950 <= 1000, so takeover MUST proceed!
+        $simulated850 = str_repeat('%PDF-1.4 ', 94); // 94 * 9 = 846 + padding = 850 bytes
+        $simulated850 .= str_repeat(' ', 850 - strlen($simulated850));
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($simulated850),
+            'HTTP_CONTENT_LENGTH' => strlen($simulated850),
+            'HTTP_X_FILE_NAME' => rawurlencode('takeover.pdf'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/takeover-target", [], $server, $simulated850);
+        $res->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        $this->assertEquals(850, $staleFile->fresh()->stored_size);
+    }
+
     public function test_byte_quota_exceeded_mid_stream_aborts_and_leaves_no_part_file(): void
     {
         $session = $this->createGuestSession('heic_to_pdf');
