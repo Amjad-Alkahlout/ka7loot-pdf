@@ -953,4 +953,14 @@ class UploadModuleFeatureTest extends TestCase
         $disk->assertMissing($stuckFile);
         $disk->assertExists($freshFile);
     }
+
+    public function test_manifest_reads_use_separate_limiter_allowing_130_requests(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+
+        for ($i = 1; $i <= 130; $i++) {
+            $response = $this->guestGet("/uploads/sessions/{$session->id}");
+            $this->assertEquals(200, $response->getStatusCode(), "Request #{$i} to manifest failed with status {$response->getStatusCode()}");
+        }
+    }
 }

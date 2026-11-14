@@ -202,12 +202,17 @@ Route::get('/lang/{locale}', [FileDownloadController::class, 'switchLocale'])
 
 // Isolated Upload Module Endpoints
 Route::prefix('uploads')
-    ->middleware(['web', 'throttle:uploads'])
+    ->middleware(['web'])
     ->group(function () {
-        Route::post('/sessions', [UploadSessionController::class, 'store'])->name('uploads.sessions.store');
-        Route::get('/sessions/{session}', [UploadSessionController::class, 'show'])->name('uploads.sessions.show');
-        Route::put('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'uploadFile'])->name('uploads.sessions.files.upload');
-        Route::delete('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'deleteFile'])->name('uploads.sessions.files.destroy');
-        Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
+        Route::get('/sessions/{session}', [UploadSessionController::class, 'show'])
+            ->middleware('throttle:upload-reads')
+            ->name('uploads.sessions.show');
+
+        Route::middleware('throttle:uploads')->group(function () {
+            Route::post('/sessions', [UploadSessionController::class, 'store'])->name('uploads.sessions.store');
+            Route::put('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'uploadFile'])->name('uploads.sessions.files.upload');
+            Route::delete('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'deleteFile'])->name('uploads.sessions.files.destroy');
+            Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
+        });
     });
 

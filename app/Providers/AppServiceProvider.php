@@ -86,5 +86,11 @@ class AppServiceProvider extends ServiceProvider
             $key = $request->user()?->id ?: (string) ($request->session()->getId() ?: $request->ip());
             return Limit::perMinute(120)->by($key);
         });
+
+        RateLimiter::for('upload-reads', function (Request $request) {
+            $limit = (int) env('UPLOADS_READS_PER_MINUTE', 240);
+            $key = $request->user()?->id ?: (string) ($request->session()->getId() ?: $request->ip());
+            return Limit::perMinute($limit)->by($key);
+        });
     }
 }
