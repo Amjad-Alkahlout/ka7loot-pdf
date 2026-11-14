@@ -1,0 +1,653 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\UploadFile;
+use App\Models\UploadSession;
+use App\Models\User;
+use App\Services\Upload\UploadedFileResolver;
+use App\Services\Upload\UploadSessionService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class UploadModuleFeatureTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected string $disk = 'local';
+    protected string $guestSessionId = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->disk = config('uploads.disk', 'local');
+        Storage::fake($this->disk);
+    }
+
+    protected function validPdfContent(): string
+    {
+        return "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    }
+
+    protected function validJpegContent(): string
+    {
+        return "\xFF\xD8\xFF\xE0\x00\x10\x4A\x46\x49\x46\x00\x01\x01\x01\x00\x60\x00\x60\x00\x00\xFF\xDB\x00\x43\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\x09\x09\x08\x0A\x0C\x14\x0D\x0C\x0B\x0B\x0C\x19\x12\x13\x0F\x14\x1D\x1A\x1F\x1E\x1D\x1A\x1C\x1C\x20\x24\x2E\x27\x20\x22\x2C\x23\x1C\x1C\x28\x37\x29\x2C\x30\x31\x34\x34\x34\x1F\x27\x39\x3D\x38\x32\x3C\x2E\x33\x34\x32\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1F\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00\x7F\x00\xFF\xD9";
+    }
+
+    protected function validHeicContent(): string
+    {
+        $fixturePath = base_path('tests/Fixtures/heic_batch_1.heic');
+        if (file_exists($fixturePath)) {
+            return (string) file_get_contents($fixturePath);
+        }
+
+        return "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" . str_repeat("\x00", 64);
+    }
+
+    protected function guestCookie(): string
+    {
+        $prefix = \Illuminate\Cookie\CookieValuePrefix::create(config('session.cookie'), app('encrypter')->getKey());
+
+        return encrypt($prefix . $this->guestSessionId, false);
+    }
+
+    protected function createGuestSession(string $tool): UploadSession
+    {
+        $res = $this->call('POST', '/uploads/sessions', ['tool' => $tool], [config('session.cookie') => $this->guestCookie()], [], ['HTTP_ACCEPT' => 'application/json']);
+
+        return UploadSession::findOrFail($res->json('id'));
+    }
+
+    protected function guestCall(string $method, string $uri, array $parameters = [], array $server = [], ?string $content = null)
+    {
+        return $this->call($method, $uri, $parameters, [config('session.cookie') => $this->guestCookie()], [], $server, $content);
+    }
+
+    protected function guestGet(string $uri)
+    {
+        return $this->call('GET', $uri, [], [config('session.cookie') => $this->guestCookie()], [], ['HTTP_ACCEPT' => 'application/json']);
+    }
+
+    protected function guestDelete(string $uri)
+    {
+        return $this->call('DELETE', $uri, [], [config('session.cookie') => $this->guestCookie()], [], ['HTTP_ACCEPT' => 'application/json']);
+    }
+
+    public function test_can_create_upload_session_with_profile_limits_for_guest_and_user(): void
+    {
+        // 1. Guest creation
+        $guestRes = $this->guestCall('POST', '/uploads/sessions', [
+            'tool' => 'merge_pdf',
+            'file_count' => 10,
+            'total_bytes' => 5000000,
+        ], ['HTTP_ACCEPT' => 'application/json']);
+
+        $guestRes->assertStatus(201)
+            ->assertJsonStructure([
+                'id',
+                'status',
+                'tool',
+                'expires_at',
+                'limits' => ['max_files', 'max_total_bytes', 'max_file_bytes'],
+            ])
+            ->assertJson([
+                'status' => 'open',
+                'tool' => 'merge_pdf',
+                'limits' => [
+                    'max_files' => 50,
+                    'max_total_bytes' => 104857600,
+                    'max_file_bytes' => 52428800,
+                ],
+            ]);
+
+        $session = UploadSession::findOrFail($guestRes->json('id'));
+        $this->assertNull($session->user_id);
+        $this->assertNotNull($session->guest_key);
+
+        // 2. Authenticated user creation
+        $user = User::factory()->create();
+        $authRes = $this->actingAs($user)
+            ->postJson('/uploads/sessions', [
+                'tool' => 'heic_to_pdf',
+            ]);
+
+        $authRes->assertStatus(201)
+            ->assertJson([
+                'status' => 'open',
+                'tool' => 'heic_to_pdf',
+                'limits' => [
+                    'max_files' => 50,
+                    'max_total_bytes' => 104857600,
+                    'max_file_bytes' => 26214400,
+                ],
+            ]);
+
+        $authSession = UploadSession::findOrFail($authRes->json('id'));
+        $this->assertEquals($user->id, $authSession->user_id);
+        $this->assertNull($authSession->guest_key);
+    }
+
+    public function test_create_session_rejects_counts_exceeding_profile_limits(): void
+    {
+        $res = $this->withUnencryptedCookie(config('session.cookie'), $this->guestSessionId)
+            ->postJson('/uploads/sessions', [
+                'tool' => 'compress_pdf',
+                'file_count' => 2, // compress_pdf only allows max_files = 1
+            ]);
+
+        $res->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'profile_limit_exceeded',
+            ]);
+
+        $invalidToolRes = $this->withUnencryptedCookie(config('session.cookie'), $this->guestSessionId)
+            ->postJson('/uploads/sessions', [
+                'tool' => 'non_existent_tool',
+            ]);
+
+        $invalidToolRes->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'invalid_tool',
+            ]);
+    }
+
+    public function test_idempotent_put_stores_file_and_duplicate_put_returns_same_record(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $content = $this->validPdfContent();
+        $clientFileId = 'client-file-uuid-001';
+        $filename = 'sample_document.pdf';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode($filename),
+        ];
+
+        // First PUT upload
+        $res1 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+
+        $res1->assertStatus(200)
+            ->assertJson([
+                'client_file_id' => $clientFileId,
+                'status' => 'stored',
+                'stored_size' => strlen($content),
+                'detected_mime' => 'application/pdf',
+            ]);
+
+        $fileId = $res1->json('id');
+        $this->assertDatabaseHas('upload_files', [
+            'id' => $fileId,
+            'upload_session_id' => $session->id,
+            'client_file_id' => $clientFileId,
+            'status' => 'stored',
+            'stored_size' => strlen($content),
+        ]);
+
+        Storage::disk($this->disk)->assertExists(config('uploads.directory') . "/{$session->id}/{$fileId}.bin");
+        Storage::disk($this->disk)->assertMissing(config('uploads.directory') . "/{$session->id}/{$fileId}.part");
+
+        // Duplicate PUT with identical client_file_id and Content-Length
+        $res2 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+
+        $res2->assertStatus(200)
+            ->assertJson([
+                'id' => $fileId,
+                'client_file_id' => $clientFileId,
+                'status' => 'stored',
+            ]);
+
+        $this->assertEquals(1, UploadFile::where('upload_session_id', $session->id)->count());
+    }
+
+    public function test_put_with_same_id_but_different_size_returns_409_conflict(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $content = $this->validPdfContent();
+        $clientFileId = 'client-file-uuid-conflict';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content)
+            ->assertStatus(200);
+
+        // Second PUT with a different size
+        $differentContent = $content . "\n% extra comment padding";
+        $serverDiff = [
+            'CONTENT_LENGTH' => strlen($differentContent),
+            'HTTP_CONTENT_LENGTH' => strlen($differentContent),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        $resDiff = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $serverDiff, $differentContent);
+
+        $resDiff->assertStatus(409)
+            ->assertJson([
+                'error_code' => 'client_file_id_conflict',
+            ]);
+    }
+
+    public function test_put_while_uploading_returns_409_with_retry_after(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $clientFileId = 'in-progress-file-id';
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => $clientFileId,
+            'original_name' => 'document.pdf',
+            'declared_size' => 1024,
+            'status' => UploadFile::STATUS_UPLOADING,
+        ]);
+
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+
+        $res->assertStatus(409)
+            ->assertHeader('Retry-After', '2')
+            ->assertJson([
+                'error_code' => 'upload_in_progress',
+            ]);
+    }
+
+    public function test_previously_rejected_file_returns_422(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $clientFileId = 'rejected-file-id';
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => $clientFileId,
+            'original_name' => 'invalid.exe',
+            'status' => UploadFile::STATUS_REJECTED,
+            'error_code' => 'unsupported_extension',
+        ]);
+
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+
+        $res->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'unsupported_extension',
+            ]);
+    }
+
+    public function test_file_limits_and_51st_file_rejected(): void
+    {
+        $session = $this->createGuestSession('compress_pdf'); // max_files = 1
+        $content = $this->validPdfContent();
+
+        // 1st file succeeds
+        $server1 = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('doc1.pdf'),
+        ];
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-1", [], $server1, $content)
+            ->assertStatus(200);
+
+        // 2nd file rejected because max_files is 1
+        $server2 = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('doc2.pdf'),
+        ];
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-2", [], $server2, $content)
+            ->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'max_files_exceeded',
+            ]);
+    }
+
+    public function test_byte_quota_exceeded_mid_stream_aborts_and_leaves_no_part_file(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+        // Set max_file_bytes on session row lower to test stream abort
+        $session->update(['max_file_bytes' => 1000]);
+
+        $content = str_repeat('A', 2500);
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('large.heic'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-oversized", [], $server, $content);
+
+        $res->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'file_too_large',
+            ]);
+
+        // Verify no .part file was left behind
+        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory') . "/{$session->id}");
+        $this->assertEmpty($allFiles);
+    }
+
+    public function test_content_length_mismatch_aborts_and_leaves_no_orphan(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $content = $this->validPdfContent();
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content) + 500, // Declare 500 bytes more than sent
+            'HTTP_CONTENT_LENGTH' => strlen($content) + 500,
+            'HTTP_X_FILE_NAME' => rawurlencode('doc.pdf'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-mismatch", [], $server, $content);
+
+        $res->assertStatus(400)
+            ->assertJson([
+                'error_code' => 'content_length_mismatch',
+            ]);
+
+        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory') . "/{$session->id}");
+        $this->assertEmpty($allFiles);
+    }
+
+    public function test_mime_and_extension_spoofing_rejected(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+
+        // 1. PDF file renamed as .heic
+        $pdfContent = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($pdfContent),
+            'HTTP_CONTENT_LENGTH' => strlen($pdfContent),
+            'HTTP_X_FILE_NAME' => rawurlencode('spoofed.heic'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-spoofed", [], $server, $pdfContent);
+
+        $res->assertStatus(422)
+            ->assertJson([
+                'error_code' => 'unsupported_mime',
+            ]);
+
+        // 2. Plain text renamed as .pdf
+        $pdfSession = $this->createGuestSession('merge_pdf');
+        $textContent = "Hello world this is plain text\n";
+        $serverText = [
+            'CONTENT_LENGTH' => strlen($textContent),
+            'HTTP_CONTENT_LENGTH' => strlen($textContent),
+            'HTTP_X_FILE_NAME' => rawurlencode('fake.pdf'),
+        ];
+
+        $resText = $this->guestCall('PUT', "/uploads/sessions/{$pdfSession->id}/files/file-text", [], $serverText, $textContent);
+
+        $resText->assertStatus(422);
+    }
+
+    public function test_ownership_isolation_returns_404_for_unauthorized_guests_or_users(): void
+    {
+        $ownerUser = User::factory()->create();
+        $foreignUser = User::factory()->create();
+
+        $session = UploadSession::create([
+            'user_id' => $ownerUser->id,
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addHours(2),
+        ]);
+
+        $clientFileId = 'file-id-test';
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('test.pdf'),
+        ];
+
+        // Foreign user attempts access
+        $this->actingAs($foreignUser)
+            ->getJson("/uploads/sessions/{$session->id}")
+            ->assertStatus(404)
+            ->assertJson(['error_code' => 'session_not_found']);
+
+        $this->actingAs($foreignUser)
+            ->call('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], [], [], $server, $content)
+            ->assertStatus(404)
+            ->assertJson(['error_code' => 'session_not_found']);
+
+        $this->actingAs($foreignUser)
+            ->deleteJson("/uploads/sessions/{$session->id}/files/{$clientFileId}")
+            ->assertStatus(404)
+            ->assertJson(['error_code' => 'session_not_found']);
+
+        $this->actingAs($foreignUser)
+            ->deleteJson("/uploads/sessions/{$session->id}")
+            ->assertStatus(404)
+            ->assertJson(['error_code' => 'session_not_found']);
+    }
+
+    public function test_expired_and_consuming_sessions_are_refused(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $session->update(['expires_at' => now()->subMinute()]);
+
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('test.pdf'),
+        ];
+
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-1", [], $server, $content)
+            ->assertStatus(410)
+            ->assertJson(['error_code' => 'session_expired']);
+
+        // Consuming session
+        $session->update([
+            'status' => UploadSession::STATUS_CONSUMING,
+            'expires_at' => now()->addHour(),
+        ]);
+
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-1", [], $server, $content)
+            ->assertStatus(409)
+            ->assertJson(['error_code' => 'session_closed']);
+    }
+
+    public function test_manifest_reflects_true_status_and_delete_is_idempotent(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $content = $this->validPdfContent();
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('doc.pdf'),
+        ];
+
+        $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/client-file-manifest", [], $server, $content)
+            ->assertStatus(200);
+
+        // GET manifest
+        $manifest = $this->guestGet("/uploads/sessions/{$session->id}")
+            ->assertStatus(200)
+            ->assertJson([
+                'id' => $session->id,
+                'status' => 'open',
+                'stored_file_count' => 1,
+                'total_stored_size' => strlen($content),
+            ]);
+
+        $this->assertCount(1, $manifest->json('files'));
+
+        // DELETE file
+        $this->guestDelete("/uploads/sessions/{$session->id}/files/client-file-manifest")
+            ->assertStatus(204);
+
+        $this->assertDatabaseMissing('upload_files', ['client_file_id' => 'client-file-manifest']);
+
+        // Second DELETE on same file returns 204 (idempotent)
+        $this->guestDelete("/uploads/sessions/{$session->id}/files/client-file-manifest")
+            ->assertStatus(204);
+
+        // DELETE session
+        $this->guestDelete("/uploads/sessions/{$session->id}")
+            ->assertStatus(204);
+
+        $this->assertDatabaseMissing('upload_sessions', ['id' => $session->id]);
+    }
+
+    public function test_claim_for_processing_and_uploaded_file_resolver(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $content = $this->validPdfContent();
+
+        $server1 = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('file_a.pdf'),
+        ];
+        $resA = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-a", [], $server1, $content);
+        $fileAId = $resA->json('id');
+
+        $server2 = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('file_b.pdf'),
+        ];
+        $resB = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/file-b", [], $server2, $content);
+        $fileBId = $resB->json('id');
+
+        $service = app(UploadSessionService::class);
+
+        // 1. First claim succeeds
+        $claimed = $service->claimForProcessing($session, [$fileBId, $fileAId]);
+        $this->assertTrue($claimed);
+        $this->assertEquals(UploadSession::STATUS_CONSUMING, $session->fresh()->status);
+
+        // 2. Second claim throws RuntimeException (double-submit protection)
+        try {
+            $service->claimForProcessing($session, [$fileBId, $fileAId]);
+            $this->fail('Expected RuntimeException on double claim was not thrown.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('cannot be claimed', $e->getMessage());
+        }
+
+        // 3. Resolver returns ordered files
+        $resolver = app(UploadedFileResolver::class);
+        $owner = ['user_id' => null, 'guest_key' => $session->guest_key];
+
+        $resolved = $resolver->forProcessing($session->id, [$fileBId, $fileAId], $owner);
+        $this->assertCount(2, $resolved);
+        $this->assertEquals($fileBId, $resolved[0]['id']);
+        $this->assertEquals('file_b.pdf', $resolved[0]['original_name']);
+        $this->assertEquals($fileAId, $resolved[1]['id']);
+        $this->assertEquals('file_a.pdf', $resolved[1]['original_name']);
+
+        // 4. Mark consumed
+        $service->markConsumed($session);
+        $this->assertEquals(UploadSession::STATUS_CONSUMED, $session->fresh()->status);
+        $this->assertEquals(UploadFile::STATUS_CONSUMED, UploadFile::find($fileAId)->status);
+    }
+
+    public function test_cleanup_command_removes_stale_parts_expired_sessions_and_orphans(): void
+    {
+        $disk = Storage::disk($this->disk);
+        $baseDir = config('uploads.directory', 'uploads');
+
+        // 1. Stale .part file older than 30 minutes
+        $stalePartPath = $baseDir . '/session-stale/old_upload.part';
+        $disk->put($stalePartPath, 'incomplete payload');
+        touch($disk->path($stalePartPath), now()->subMinutes(45)->timestamp);
+
+        // 2. Expired session older than expires_at
+        $expiredSession = UploadSession::create([
+            'guest_key' => hash('sha256', 'guest-1'),
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->subHour(),
+        ]);
+        $disk->put($baseDir . "/{$expiredSession->id}/file1.bin", 'dummy');
+
+        // 3. Consumed session older than 10 minutes
+        $consumedSession = UploadSession::create([
+            'guest_key' => hash('sha256', 'guest-2'),
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_CONSUMED,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addHour(),
+        ]);
+        UploadSession::where('id', $consumedSession->id)->update(['updated_at' => now()->subMinutes(15)]);
+        $disk->put($baseDir . "/{$consumedSession->id}/file2.bin", 'dummy');
+
+        // 4. Orphan disk file older than 60 minutes with no DB record
+        $orphanFilePath = $baseDir . '/orphan-session/orphan.bin';
+        $disk->put($orphanFilePath, 'orphan data');
+        touch($disk->path($orphanFilePath), now()->subMinutes(90)->timestamp);
+
+        // 5. Stored DB record whose physical disk file was removed
+        $activeSession = UploadSession::create([
+            'guest_key' => hash('sha256', 'guest-3'),
+            'tool' => 'merge_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addHour(),
+        ]);
+        $missingFile = UploadFile::create([
+            'upload_session_id' => $activeSession->id,
+            'client_file_id' => 'missing-on-disk-file',
+            'original_name' => 'doc.pdf',
+            'status' => UploadFile::STATUS_STORED,
+            'storage_path' => $baseDir . "/{$activeSession->id}/non_existent.bin",
+        ]);
+
+        // Run dry-run first
+        $this->artisan('app:cleanup-uploads', ['--dry-run' => true])
+            ->assertSuccessful()
+            ->expectsOutputToContain('DRY-RUN mode');
+
+        $disk->assertExists($stalePartPath);
+        $this->assertDatabaseHas('upload_sessions', ['id' => $expiredSession->id]);
+        $this->assertDatabaseHas('upload_sessions', ['id' => $consumedSession->id]);
+        $disk->assertExists($orphanFilePath);
+        $this->assertEquals(UploadFile::STATUS_STORED, $missingFile->fresh()->status);
+
+        // Run real cleanup
+        $this->artisan('app:cleanup-uploads')
+            ->assertSuccessful()
+            ->expectsOutputToContain('Uploads cleanup completed');
+
+        // Stale .part deleted
+        $disk->assertMissing($stalePartPath);
+        // Expired session deleted
+        $this->assertDatabaseMissing('upload_sessions', ['id' => $expiredSession->id]);
+        // Consumed session deleted
+        $this->assertDatabaseMissing('upload_sessions', ['id' => $consumedSession->id]);
+        // Orphan file deleted
+        $disk->assertMissing($orphanFilePath);
+        // Missing DB file marked rejected with file_missing error code
+        $this->assertEquals(UploadFile::STATUS_REJECTED, $missingFile->fresh()->status);
+        $this->assertEquals('file_missing', $missingFile->fresh()->error_code);
+    }
+}
