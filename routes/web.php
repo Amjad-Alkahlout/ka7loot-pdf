@@ -208,6 +208,10 @@ Route::prefix('uploads')
             ->middleware('throttle:upload-reads')
             ->name('uploads.sessions.show');
 
+        Route::get('/sessions/{session}/files/{clientFileId}/thumbnail', [UploadSessionController::class, 'showThumbnail'])
+            ->middleware('throttle:upload-reads')
+            ->name('uploads.sessions.files.thumbnail');
+
         Route::middleware('throttle:uploads')->group(function () {
             Route::post('/sessions', [UploadSessionController::class, 'store'])->name('uploads.sessions.store');
             Route::put('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'uploadFile'])->name('uploads.sessions.files.upload');

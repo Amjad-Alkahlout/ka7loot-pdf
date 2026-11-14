@@ -106,6 +106,9 @@ class UploadSessionController extends Controller
                 'sha256' => $file->sha256,
                 'error_code' => $file->error_code,
                 'thumb_status' => $file->thumb_status,
+                'thumb_url' => $file->thumb_status === UploadFile::THUMB_READY
+                    ? route('uploads.sessions.files.thumbnail', ['session' => $session->id, 'clientFileId' => $file->client_file_id])
+                    : null,
             ])->values(),
         ]);
     }
@@ -557,14 +560,68 @@ class UploadSessionController extends Controller
         $directory = config('uploads.directory', 'uploads').'/'.$session->id;
         $partPath = $directory.'/'.$file->id.'.part';
         $binPath = $file->storage_path ?: ($directory.'/'.$file->id.'.bin');
+        $thumbPath = $directory.'/'.$file->id.'.thumb.jpg';
 
         $disk->delete($partPath);
         $disk->delete($binPath);
+        $disk->delete($thumbPath);
 
         $file->delete();
         $this->sessionService->touch($session);
 
         return response()->noContent();
+    }
+
+    /**
+     * Serve a generated JPEG thumbnail for an uploaded file.
+     */
+    public function showThumbnail(string $sessionId, string $clientFileId, Request $request): mixed
+    {
+        $session = $this->findSessionForOwner($sessionId, $request);
+        if (! $session) {
+            return response()->json([
+                'error_code' => 'session_not_found',
+                'message' => 'Upload session was not found.',
+            ], 404);
+        }
+
+        /** @var UploadFile|null $file */
+        $file = UploadFile::where('upload_session_id', $session->id)
+            ->where(function ($q) use ($clientFileId) {
+                $q->where('client_file_id', $clientFileId)
+                    ->orWhere('id', $clientFileId);
+            })
+            ->first();
+
+        if (! $file) {
+            return response()->json([
+                'error_code' => 'file_not_found',
+                'message' => 'Uploaded file was not found.',
+            ], 404);
+        }
+
+        if ($file->thumb_status !== UploadFile::THUMB_READY) {
+            return response()->json([
+                'error_code' => 'thumbnail_not_ready',
+                'message' => 'Thumbnail is not ready yet.',
+            ], 404);
+        }
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
+        $thumbRelativePath = $directory.'/'.$file->id.'.thumb.jpg';
+
+        if (! $disk->exists($thumbRelativePath)) {
+            return response()->json([
+                'error_code' => 'thumbnail_missing',
+                'message' => 'Thumbnail file was not found on disk.',
+            ], 404);
+        }
+
+        return response()->file($disk->path($thumbRelativePath), [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'private, max-age=3600',
+        ]);
     }
 
     /**
