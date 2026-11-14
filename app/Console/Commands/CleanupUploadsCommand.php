@@ -131,8 +131,18 @@ class CleanupUploadsCommand extends Command
 
                 $modified = $disk->lastModified($diskFile);
                 if ($modified < $orphanCutoff) {
-                    $hasRow = UploadFile::where('storage_path', $diskFile)->exists();
-                    if (! $hasRow) {
+                    $isOrphan = false;
+
+                    if (str_ends_with($diskFile, '.thumb.jpg')) {
+                        $fileId = basename($diskFile, '.thumb.jpg');
+                        $isOrphan = ! UploadFile::where('id', $fileId)
+                            ->where('status', UploadFile::STATUS_STORED)
+                            ->exists();
+                    } else {
+                        $isOrphan = ! UploadFile::where('storage_path', $diskFile)->exists();
+                    }
+
+                    if ($isOrphan) {
                         $orphanDiskFilesCount++;
                         if (! $isDryRun) {
                             $disk->delete($diskFile);
