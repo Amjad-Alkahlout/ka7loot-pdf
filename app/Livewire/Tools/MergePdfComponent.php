@@ -171,8 +171,20 @@ class MergePdfComponent extends BaseToolComponent
 
     public function removeFile(int $index): void
     {
+        if ($this->jobStatus === 'processing') {
+            return;
+        }
+
         if (isset($this->uploads[$index])) {
-            $this->cleanupPdfPreviewCacheForUpload($this->uploads[$index]);
+            $upload = $this->uploads[$index];
+            $this->cleanupPdfPreviewCacheForUpload($upload);
+            if (is_object($upload) && method_exists($upload, 'delete')) {
+                try {
+                    $upload->delete();
+                } catch (\Throwable) {
+                    // Ignore
+                }
+            }
         }
 
         unset($this->uploads[$index]);

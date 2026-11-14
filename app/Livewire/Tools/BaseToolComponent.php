@@ -159,6 +159,13 @@ abstract class BaseToolComponent extends Component
             $files = is_array($this->{$property}) ? $this->{$property} : [$this->{$property}];
             foreach ($files as $file) {
                 $this->cleanupPdfPreviewCacheForUpload($file);
+                if (is_object($file) && method_exists($file, 'delete')) {
+                    try {
+                        $file->delete();
+                    } catch (\Throwable) {
+                        // Temporary upload cleanup must not prevent reset.
+                    }
+                }
             }
         }
 

@@ -31,12 +31,26 @@ class HeicToPdfComponent extends BaseToolComponent
             return;
         }
 
-        $this->validateNewFiles();
-        $this->uploads = array_values([...$this->uploads, ...$this->newFiles]);
-        $this->newFiles = [];
+        try {
+            $this->validateNewFiles();
+            $this->uploads = array_values([...$this->uploads, ...$this->newFiles]);
+            $this->newFiles = [];
 
-        if ($this->uploads) {
-            $this->jobStatus = 'uploaded';
+            if ($this->uploads) {
+                $this->jobStatus = 'uploaded';
+            }
+        } catch (ValidationException $e) {
+            foreach ($this->newFiles as $file) {
+                if (is_object($file) && method_exists($file, 'delete')) {
+                    try {
+                        $file->delete();
+                    } catch (\Throwable) {
+                    }
+                }
+            }
+            $this->newFiles = [];
+
+            throw $e;
         }
     }
 
@@ -134,8 +148,20 @@ class HeicToPdfComponent extends BaseToolComponent
 
     public function removeUpload(int $index): void
     {
+        if ($this->jobStatus === 'processing') {
+            return;
+        }
+
         if (isset($this->uploads[$index])) {
-            $this->deleteThumbnailForUpload($this->uploads[$index]);
+            $upload = $this->uploads[$index];
+            $this->deleteThumbnailForUpload($upload);
+            if (is_object($upload) && method_exists($upload, 'delete')) {
+                try {
+                    $upload->delete();
+                } catch (\Throwable) {
+                    // Ignore
+                }
+            }
             unset($this->uploads[$index]);
             $this->uploads = array_values($this->uploads);
             $this->jobStatus = $this->uploads ? 'uploaded' : 'empty';
@@ -147,13 +173,13 @@ class HeicToPdfComponent extends BaseToolComponent
         $this->removeUpload($index);
     }
 
-    public function cancelToolUpload(): void
+    public function resetUpload(): void
     {
-        foreach ($this->uploads as $upload) {
+        foreach ([...$this->uploads, ...$this->newFiles] as $upload) {
             $this->deleteThumbnailForUpload($upload);
         }
 
-        parent::cancelToolUpload();
+        parent::resetUpload();
     }
 
     protected function deleteThumbnailForUpload(mixed $upload): void

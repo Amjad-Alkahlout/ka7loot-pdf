@@ -73,6 +73,21 @@ class JpgToPdfComponent extends BaseToolComponent
 
     public function removeFile(int $index): void
     {
+        if ($this->jobStatus === 'processing') {
+            return;
+        }
+
+        if (isset($this->uploads[$index])) {
+            $upload = $this->uploads[$index];
+            if (is_object($upload) && method_exists($upload, 'delete')) {
+                try {
+                    $upload->delete();
+                } catch (\Throwable) {
+                    // Ignore
+                }
+            }
+        }
+
         unset($this->uploads[$index]);
         $this->uploads = array_values($this->uploads);
 

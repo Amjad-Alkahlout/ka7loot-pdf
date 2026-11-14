@@ -122,12 +122,6 @@ class PublicShareDownloadController extends Controller
             abort($validation['status_code'], $validation['error']);
         }
 
-        // Atomically increment download count with DB-level limit check
-        $incremented = $this->shareService->incrementDownloadCountAtomically($share);
-        if (!$incremented) {
-            abort(Response::HTTP_GONE, __('tools.share.limit_reached'));
-        }
-
         $job = $share->fileJob;
         $processedFile = $share->processedFile ?? $job->processedFiles()->first();
 
@@ -139,6 +133,12 @@ class PublicShareDownloadController extends Controller
 
         if (!file_exists($filePath)) {
             abort(Response::HTTP_GONE, __('tools.share.file_expired'));
+        }
+
+        // Consume a download only after the referenced file is confirmed available.
+        $incremented = $this->shareService->incrementDownloadCountAtomically($share);
+        if (! $incremented) {
+            abort(Response::HTTP_GONE, __('tools.share.limit_reached'));
         }
 
         return response()->download($filePath, $processedFile->original_name, [

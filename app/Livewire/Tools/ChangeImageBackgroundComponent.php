@@ -86,6 +86,7 @@ class ChangeImageBackgroundComponent extends BaseToolComponent
 
     public function clearBgUpload(): void
     {
+        $this->deleteTemporaryUpload($this->bgUpload);
         $this->bgUpload = null;
         $this->bgFilename = '';
         $this->bgFileSizeBytes = 0;
@@ -94,6 +95,7 @@ class ChangeImageBackgroundComponent extends BaseToolComponent
 
     public function cancelToolUpload(): void
     {
+        $this->deleteTemporaryUpload($this->bgUpload);
         parent::cancelToolUpload();
         $this->upload = null;
         $this->bgUpload = null;
@@ -196,6 +198,7 @@ class ChangeImageBackgroundComponent extends BaseToolComponent
 
             $sanitized = $sanitizer->execute($this->upload, ['image/jpeg', 'image/png', 'image/webp']);
             $this->upload->storeAs(config('fileprocessor.storage.temp_path', 'secure_temp') . "/{$jobId}", $sanitized['safe_filename'], config('fileprocessor.storage.disk', 'local'));
+            $uploadSizeKb = (int) round($this->upload->getSize() / 1024);
 
             $bgConfig = [
                 'type' => $this->backgroundType,
@@ -213,6 +216,9 @@ class ChangeImageBackgroundComponent extends BaseToolComponent
                 $bgConfig['image_file'] = $bgSanitized['safe_filename'];
                 $bgConfig['fit'] = $this->bgFit;
             }
+
+            $this->deleteTemporaryUpload($this->upload);
+            $this->deleteTemporaryUpload($this->bgUpload);
 
             $job = FileJob::create([
                 'id'             => $jobId,
@@ -234,12 +240,23 @@ class ChangeImageBackgroundComponent extends BaseToolComponent
             ]);
 
             $this->fileJobId = $job->id;
-            $dispatcher->execute($job, (int) round($this->upload->getSize() / 1024));
+            $dispatcher->execute($job, $uploadSizeKb);
 
             $this->pollJobStatus();
         } catch (\Throwable $e) {
             $this->jobStatus = 'failed';
             $this->errorMessage = $this->reportToolFailure($e);
+        }
+    }
+
+    private function deleteTemporaryUpload(mixed $upload): void
+    {
+        if (is_object($upload) && method_exists($upload, 'delete')) {
+            try {
+                $upload->delete();
+            } catch (\Throwable) {
+                // Cleanup must not prevent the workflow from continuing.
+            }
         }
     }
 

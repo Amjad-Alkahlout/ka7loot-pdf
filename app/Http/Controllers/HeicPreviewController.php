@@ -97,7 +97,7 @@ class HeicPreviewController extends Controller
                     imagedestroy($thumbImg);
                     @unlink($tempJpeg);
                 } else {
-                    @rename($tempFull ?? $tempJpeg, $thumbPath);
+                    @rename($tempJpeg, $thumbPath);
                 }
             } catch (\Throwable $e) {
                 if (file_exists($tempJpeg)) {

@@ -6,11 +6,14 @@ use App\Enums\JobStatus;
 use App\Livewire\Tools\CompressImageComponent;
 use App\Livewire\Tools\CompressPdfComponent;
 use App\Livewire\Tools\HeicToPdfComponent;
+use App\Livewire\Tools\JpgToPdfComponent;
 use App\Livewire\Tools\MergePdfComponent;
 use App\Livewire\Tools\SplitPdfComponent;
 use App\Models\FileJob;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -153,5 +156,182 @@ class UploadProgressAndStateTest extends TestCase
         // Image tools show 25 MB
         Livewire::test(CompressImageComponent::class)
             ->assertSee('25 MB');
+    }
+
+
+    public function test_cancel_tool_upload_deletes_temporary_uploaded_files(): void
+    {
+        $deleted = false;
+        $mockFile = new class($deleted) {
+            public function __construct(public bool &$deletedRef) {}
+            public function delete(): void { $this->deletedRef = true; }
+            public function getRealPath(): ?string { return null; }
+            public function getSize(): int { return 1024; }
+        };
+
+        $component = new CompressPdfComponent();
+        $component->upload = $mockFile;
+
+        $component->cancelToolUpload();
+
+        $this->assertTrue($deleted, 'Temporary file delete() method must be called during cancelToolUpload');
+        $this->assertNull($component->upload);
+        $this->assertEquals('empty', $component->jobStatus);
+    }
+
+    public function test_heic_cancel_tool_upload_cleans_up_new_files_and_thumbnails(): void
+    {
+        $deletedUpload = false;
+        $deletedNewFile = false;
+
+        $mockUpload = new class($deletedUpload) {
+            public function __construct(public bool &$ref) {}
+            public function delete(): void { $this->ref = true; }
+            public function getFilename(): string { return 'sample.heic'; }
+            public function getRealPath(): ?string { return null; }
+            public function getSize(): int { return 1024; }
+        };
+
+        $mockNewFile = new class($deletedNewFile) {
+            public function __construct(public bool &$ref) {}
+            public function delete(): void { $this->ref = true; }
+            public function getFilename(): string { return 'sample2.heic'; }
+            public function getRealPath(): ?string { return null; }
+            public function getSize(): int { return 1024; }
+        };
+
+        $component = new HeicToPdfComponent();
+        $component->uploads = [$mockUpload];
+        $component->newFiles = [$mockNewFile];
+        $component->jobStatus = 'uploaded';
+
+        $component->cancelToolUpload();
+
+        $this->assertTrue($deletedUpload, 'uploads must have delete() invoked');
+        $this->assertTrue($deletedNewFile, 'newFiles must have delete() invoked');
+        $this->assertEmpty($component->uploads);
+        $this->assertEmpty($component->newFiles);
+        $this->assertEquals('empty', $component->jobStatus);
+    }
+
+    public function test_removal_during_processing_is_ignored_for_heic(): void
+    {
+        $f1 = UploadedFile::fake()->create('first.heic', 100, 'image/heic');
+        $f2 = UploadedFile::fake()->create('second.heic', 100, 'image/heic');
+
+        $component = new HeicToPdfComponent();
+        $component->uploads = [$f1, $f2];
+        $component->jobStatus = 'processing';
+
+        $component->removeUpload(0);
+
+        $this->assertCount(2, $component->uploads, 'File list must remain unchanged when processing is active');
+        $this->assertEquals('processing', $component->jobStatus, 'Job status must remain processing');
+    }
+
+    public function test_removal_during_processing_is_ignored_for_merge_pdf(): void
+    {
+        $f1 = UploadedFile::fake()->create('first.pdf', 100, 'application/pdf');
+        $f2 = UploadedFile::fake()->create('second.pdf', 100, 'application/pdf');
+
+        $component = new MergePdfComponent();
+        $component->uploads = [$f1, $f2];
+        $component->jobStatus = 'processing';
+
+        $component->removeFile(0);
+
+        $this->assertCount(2, $component->uploads, 'Merge PDF file list must remain unchanged when processing');
+        $this->assertEquals('processing', $component->jobStatus, 'Merge PDF job status must remain processing');
+    }
+
+    public function test_removal_during_processing_is_ignored_for_jpg_to_pdf(): void
+    {
+        $f1 = UploadedFile::fake()->create('first.jpg', 100, 'image/jpeg');
+        $f2 = UploadedFile::fake()->create('second.jpg', 100, 'image/jpeg');
+
+        $component = new JpgToPdfComponent();
+        $component->uploads = [$f1, $f2];
+        $component->jobStatus = 'processing';
+
+        $component->removeFile(0);
+
+        $this->assertCount(2, $component->uploads, 'JPG to PDF file list must remain unchanged when processing');
+        $this->assertEquals('processing', $component->jobStatus, 'JPG to PDF job status must remain processing');
+    }
+
+    public function test_resetting_heic_workflow_removes_thumbnails_and_is_idempotent(): void
+    {
+        $disk = Storage::disk(config('livewire.temporary_file_upload.disk', 'local'));
+        $livewireDir = config('livewire.temporary_file_upload.directory') ?: 'livewire-tmp';
+
+        $filename = 'heic-test-reset.heic';
+        $thumbName = 'thumb_' . md5($filename) . '.jpg';
+        $disk->put($livewireDir . '/' . $thumbName, 'fake-thumb-data');
+        $this->assertTrue($disk->exists($livewireDir . '/' . $thumbName));
+
+        $mockUpload = new class($filename) {
+            public function __construct(private string $fn) {}
+            public function getFilename(): string { return $this->fn; }
+            public function getRealPath(): ?string { return null; }
+            public function getSize(): int { return 1024; }
+            public function delete(): void {}
+        };
+
+        $component = new HeicToPdfComponent();
+        $component->uploads = [$mockUpload];
+        $component->jobStatus = 'uploaded';
+
+        // 1. Reset workflow removes thumbnail
+        $component->resetWorkflow();
+
+        $this->assertFalse($disk->exists($livewireDir . '/' . $thumbName), 'Thumbnail must be deleted after resetWorkflow');
+        $this->assertEmpty($component->uploads);
+        $this->assertEquals('empty', $component->jobStatus);
+
+        // 2. Cleanup remains idempotent on repeat calls
+        $component->resetWorkflow();
+        $this->assertFalse($disk->exists($livewireDir . '/' . $thumbName));
+        $this->assertEquals('empty', $component->jobStatus);
+    }
+
+    public function test_active_job_source_files_remain_available_after_temporary_cleanup(): void
+    {
+        $disk = Storage::disk(config('fileprocessor.storage.disk', 'local'));
+        $tempPath = config('fileprocessor.storage.temp_path', 'secure_temp');
+        $jobId = 'test-job-uuid-12345';
+        $storedFilename = 'source_document.pdf';
+
+        // Create job file in secure_temp
+        $disk->put("{$tempPath}/{$jobId}/{$storedFilename}", 'mock-pdf-content');
+        $this->assertTrue($disk->exists("{$tempPath}/{$jobId}/{$storedFilename}"));
+
+        // Temporary file in livewire-tmp
+        $tempUploadDeleted = false;
+        $mockTempUpload = new class($tempUploadDeleted) {
+            public function __construct(public bool &$ref) {}
+            public function delete(): void { $this->ref = true; }
+            public function getRealPath(): ?string { return null; }
+            public function getSize(): int { return 100; }
+        };
+
+        $component = new CompressPdfComponent();
+        $component->upload = $mockTempUpload;
+        $component->fileJobId = $jobId;
+        $component->jobStatus = 'processing';
+
+        // Reset temporary upload
+        $component->resetUpload();
+
+        // The temporary uploaded file was deleted
+        $this->assertTrue($tempUploadDeleted, 'Temporary livewire file must be deleted on resetUpload');
+
+        // But the job's isolated storage directory must remain completely intact
+        $this->assertTrue(
+            $disk->exists("{$tempPath}/{$jobId}/{$storedFilename}"),
+            'Job storage directory and source files must remain intact for active processing'
+        );
+
+        // Cleanup test file
+        $disk->deleteDirectory("{$tempPath}/{$jobId}");
     }
 }

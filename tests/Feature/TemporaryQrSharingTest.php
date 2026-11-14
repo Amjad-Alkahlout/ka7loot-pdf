@@ -316,6 +316,10 @@ class TemporaryQrSharingTest extends TestCase
 
         // Fails safely with 410 Gone without exposing physical path
         $response->assertStatus(410);
+        $this->assertDatabaseHas('temporary_shares', [
+            'id' => $result['share']->id,
+            'download_count' => 0,
+        ]);
         $this->assertStringNotContainsString('C:', $response->getContent());
         $this->assertStringNotContainsString('Desktop', $response->getContent());
     }
