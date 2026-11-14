@@ -25,6 +25,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | HEIC / HEIF Dimension Guard Configuration
+    |--------------------------------------------------------------------------
+    */
+    'heic' => [
+        'max_megapixels' => (int) env('UPLOADS_HEIC_MAX_MEGAPIXELS', 100),
+        'max_header_bytes' => (int) env('UPLOADS_HEIC_MAX_HEADER_BYTES', 2097152),
+        'strict_header_parse' => (bool) env('UPLOADS_HEIC_STRICT_HEADER_PARSE', true),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Upload Thumbnail Configuration
     |--------------------------------------------------------------------------
     */

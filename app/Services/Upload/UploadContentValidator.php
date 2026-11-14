@@ -114,6 +114,14 @@ class UploadContentValidator
             ];
         }
 
+        // 7. Inspect HEIC/HEIF ISO-BMFF dimensions to protect against decompression bombs
+        if (in_array(strtolower($detectedMime), ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'], true)) {
+            $heicValidation = $this->validateHeicDimensions($path);
+            if (! $heicValidation['valid']) {
+                return $heicValidation;
+            }
+        }
+
         $sha256 = hash_file('sha256', $path);
 
         return [
@@ -185,5 +193,198 @@ class UploadContentValidator
         $validExtensions = $map[strtolower($mime)] ?? [];
 
         return in_array(strtolower($extension), $validExtensions, true);
+    }
+
+    /**
+     * Inspect ISO-BMFF structure of a HEIC/HEIF file to guard against oversized image dimensions.
+     *
+     * @return array{
+     *     valid: bool,
+     *     error_code?: string,
+     *     message?: string,
+     *     max_pixels?: int,
+     *     width?: int,
+     *     height?: int
+     * }
+     */
+    public function validateHeicDimensions(string $path): array
+    {
+        $maxMegapixels = (int) config('uploads.heic.max_megapixels', 100);
+        $maxHeaderBytes = (int) config('uploads.heic.max_header_bytes', 2097152);
+        $strict = (bool) config('uploads.heic.strict_header_parse', true);
+
+        $handle = @fopen($path, 'rb');
+        if (! $handle) {
+            return [
+                'valid' => ! $strict,
+                'error_code' => 'heic_unparseable',
+                'message' => 'Unable to read HEIC file header for dimension inspection.',
+            ];
+        }
+
+        try {
+            $buffer = fread($handle, $maxHeaderBytes);
+        } finally {
+            fclose($handle);
+        }
+
+        if ($buffer === false || strlen($buffer) < 16) {
+            return [
+                'valid' => ! $strict,
+                'error_code' => 'heic_unparseable',
+                'message' => 'HEIC file header is too short or unreadable.',
+            ];
+        }
+
+        $ispes = [];
+        $malformed = false;
+
+        $this->parseIsoBmffBoxes($buffer, 0, strlen($buffer), [], $ispes, $malformed);
+
+        if ($malformed || empty($ispes)) {
+            if ($strict) {
+                return [
+                    'valid' => false,
+                    'error_code' => 'heic_unparseable',
+                    'message' => 'Unable to parse valid HEIC image spatial extents (ispe) from file header.',
+                ];
+            }
+
+            return ['valid' => true];
+        }
+
+        $maxPixelsAllowed = $maxMegapixels * 1000000;
+        $maxFoundArea = 0;
+        $maxWidth = 0;
+        $maxHeight = 0;
+
+        foreach ($ispes as $ispe) {
+            $w = $ispe['width'];
+            $h = $ispe['height'];
+            if ($w <= 0 || $h <= 0) {
+                if ($strict) {
+                    return [
+                        'valid' => false,
+                        'error_code' => 'heic_unparseable',
+                        'message' => 'HEIC image declared invalid non-positive dimensions.',
+                    ];
+                }
+
+                continue;
+            }
+
+            $area = $w * $h;
+            if ($area > $maxFoundArea) {
+                $maxFoundArea = $area;
+                $maxWidth = $w;
+                $maxHeight = $h;
+            }
+        }
+
+        if ($maxFoundArea > $maxPixelsAllowed) {
+            return [
+                'valid' => false,
+                'error_code' => 'image_dimensions_too_large',
+                'message' => "The image dimensions ({$maxWidth}x{$maxHeight}) exceed the maximum allowed limit of {$maxMegapixels} megapixels.",
+            ];
+        }
+
+        return [
+            'valid' => true,
+            'max_pixels' => $maxFoundArea,
+            'width' => $maxWidth,
+            'height' => $maxHeight,
+        ];
+    }
+
+    /**
+     * Recursively walk ISO-BMFF boxes up to the bounded buffer limit.
+     *
+     * @param  array<string>  $path
+     * @param  array<array{width: int, height: int, path: string}>  $ispes
+     */
+    protected function parseIsoBmffBoxes(
+        string &$bytes,
+        int $offset,
+        int $end,
+        array $path,
+        array &$ispes,
+        bool &$malformed
+    ): void {
+        while ($offset + 8 <= $end) {
+            $u = unpack('Nsize/a4type', substr($bytes, $offset, 8));
+            if (! $u) {
+                $malformed = true;
+
+                return;
+            }
+
+            $size = $u['size'];
+            $type = $u['type'];
+            $hdrSize = 8;
+
+            if ($size === 1) {
+                if ($offset + 16 > $end) {
+                    $malformed = true;
+
+                    return;
+                }
+                $u64 = unpack('Jlargesize', substr($bytes, $offset + 8, 8));
+                if (! $u64) {
+                    $malformed = true;
+
+                    return;
+                }
+                $size = $u64['largesize'];
+                $hdrSize = 16;
+            } elseif ($size === 0) {
+                $size = $end - $offset;
+            }
+
+            if ($size < $hdrSize) {
+                $malformed = true;
+
+                return;
+            }
+
+            $boxEnd = $offset + $size;
+            if ($boxEnd > $end) {
+                $boxEnd = $end;
+            }
+
+            $payloadOffset = $offset + $hdrSize;
+            $currentPath = array_merge($path, [$type]);
+
+            if ($type === 'meta') {
+                // FullBox: 4 bytes version + flags
+                if ($payloadOffset + 4 <= $boxEnd) {
+                    $this->parseIsoBmffBoxes($bytes, $payloadOffset + 4, $boxEnd, $currentPath, $ispes, $malformed);
+                } else {
+                    $malformed = true;
+
+                    return;
+                }
+            } elseif ($type === 'iprp' || $type === 'ipco') {
+                $this->parseIsoBmffBoxes($bytes, $payloadOffset, $boxEnd, $currentPath, $ispes, $malformed);
+            } elseif ($type === 'ispe') {
+                // FullBox: 4 bytes version/flags, then width (u32), height (u32) = 12 bytes
+                if ($payloadOffset + 12 <= $boxEnd) {
+                    $d = unpack('Nverflags/Nwidth/Nheight', substr($bytes, $payloadOffset, 12));
+                    if ($d) {
+                        $ispes[] = [
+                            'width' => (int) $d['width'],
+                            'height' => (int) $d['height'],
+                            'path' => implode(' > ', $currentPath),
+                        ];
+                    } else {
+                        $malformed = true;
+                    }
+                } else {
+                    $malformed = true;
+                }
+            }
+
+            $offset += $size;
+        }
     }
 }

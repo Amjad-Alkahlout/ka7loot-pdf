@@ -95,13 +95,54 @@ async function initSession(jar) {
   return jar.getXsrfToken();
 }
 
+function buildSyntheticHeicHeader(w = 4032, h = 3024) {
+  const ftyp = Buffer.alloc(24);
+  ftyp.writeUInt32BE(24, 0);
+  ftyp.write('ftyp', 4, 'ascii');
+  ftyp.write('heic', 8, 'ascii');
+  ftyp.writeUInt32BE(0, 12);
+  ftyp.write('mif1heic', 16, 'ascii');
+
+  const ispe = Buffer.alloc(20);
+  ispe.writeUInt32BE(20, 0);
+  ispe.write('ispe', 4, 'ascii');
+  ispe.writeUInt32BE(0, 8);
+  ispe.writeUInt32BE(w, 12);
+  ispe.writeUInt32BE(h, 16);
+
+  const ipco = Buffer.alloc(8 + ispe.length);
+  ipco.writeUInt32BE(8 + ispe.length, 0);
+  ipco.write('ipco', 4, 'ascii');
+  ispe.copy(ipco, 8);
+
+  const iprp = Buffer.alloc(8 + ipco.length);
+  iprp.writeUInt32BE(8 + ipco.length, 0);
+  iprp.write('iprp', 4, 'ascii');
+  ipco.copy(iprp, 8);
+
+  const meta = Buffer.alloc(12 + iprp.length);
+  meta.writeUInt32BE(12 + iprp.length, 0);
+  meta.write('meta', 4, 'ascii');
+  meta.writeUInt32BE(0, 8);
+  iprp.copy(meta, 12);
+
+  return Buffer.concat([ftyp, meta]);
+}
+
 function buildHeicPayload(targetSize = 2 * 1024 * 1024) {
-  const fixture = fs.readFileSync(FIXTURE_PATH);
-  if (targetSize <= fixture.length) {
-    return fixture;
+  const header = buildSyntheticHeicHeader(4032, 3024);
+  if (targetSize <= header.length) {
+    return header;
   }
-  const padding = crypto.randomBytes(targetSize - fixture.length);
-  return Buffer.concat([fixture, padding]);
+  const remaining = targetSize - header.length;
+  if (remaining >= 8) {
+    const mdatHeader = Buffer.alloc(8);
+    mdatHeader.writeUInt32BE(remaining, 0);
+    mdatHeader.write('mdat', 4, 'ascii');
+    const padding = Buffer.alloc(remaining - 8, 0x58);
+    return Buffer.concat([header, mdatHeader, padding]);
+  }
+  return Buffer.concat([header, Buffer.alloc(remaining, 0x58)]);
 }
 
 async function pool(items, concurrency, fn) {
@@ -432,7 +473,7 @@ async function run() {
       body: JSON.stringify({ tool: 'heic_to_pdf' }),
     });
     const s8Id = s8.data.id;
-    const tinyHeic = fs.readFileSync(FIXTURE_PATH); // 292 bytes
+    const tinyHeic = buildHeicPayload(512);
 
     // Upload 50 files
     const fiftyFiles = Array.from({ length: 50 }, (_, i) => ({
@@ -541,7 +582,7 @@ async function run() {
       body: JSON.stringify({ tool: 'heic_to_pdf' }),
     });
     const s11Id = s11.data.id;
-    const tinyHeic = fs.readFileSync(FIXTURE_PATH);
+    const tinyHeic = buildHeicPayload(512);
 
     await request(jar11, `/uploads/sessions/${s11Id}/files/del-test`, {
       method: 'PUT',
@@ -589,7 +630,7 @@ async function run() {
       body: JSON.stringify({ tool: 'heic_to_pdf' }),
     });
     const s12Id = s12.data.id;
-    const tinyHeic = fs.readFileSync(FIXTURE_PATH);
+    const tinyHeic = buildHeicPayload(512);
 
     const files10 = Array.from({ length: 10 }, (_, i) => ({
       clientFileId: `rl-f-${i + 1}`,

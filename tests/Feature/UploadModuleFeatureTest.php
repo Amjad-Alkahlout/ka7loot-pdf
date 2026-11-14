@@ -46,14 +46,31 @@ class UploadModuleFeatureTest extends TestCase
         return "\xFF\xD8\xFF\xE0\x00\x10\x4A\x46\x49\x46\x00\x01\x01\x01\x00\x60\x00\x60\x00\x00\xFF\xDB\x00\x43\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\x09\x09\x08\x0A\x0C\x14\x0D\x0C\x0B\x0B\x0C\x19\x12\x13\x0F\x14\x1D\x1A\x1F\x1E\x1D\x1A\x1C\x1C\x20\x24\x2E\x27\x20\x22\x2C\x23\x1C\x1C\x28\x37\x29\x2C\x30\x31\x34\x34\x34\x1F\x27\x39\x3D\x38\x32\x3C\x2E\x33\x34\x32\xFF\xC0\x00\x0B\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1F\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00\x7F\x00\xFF\xD9";
     }
 
-    protected function validHeicContent(): string
+    protected function buildSyntheticHeic(int $w = 4032, int $h = 3024, array $extraIspes = [], bool $is64Bit = false): string
     {
-        $fixturePath = base_path('tests/Fixtures/heic_batch_1.heic');
-        if (file_exists($fixturePath)) {
-            return (string) file_get_contents($fixturePath);
+        $ftyp = pack('N', 24).'ftyp'.'heic'.pack('N', 0).'mif1heic';
+
+        $ispePayload = pack('N', 20).'ispe'.pack('N', 0).pack('NN', $w, $h);
+        foreach ($extraIspes as [$ew, $eh]) {
+            $ispePayload .= pack('N', 20).'ispe'.pack('N', 0).pack('NN', $ew, $eh);
         }
 
-        return "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic".str_repeat("\x00", 64);
+        $ipco = pack('N', 8 + strlen($ispePayload)).'ipco'.$ispePayload;
+        $iprp = pack('N', 8 + strlen($ipco)).'iprp'.$ipco;
+
+        if ($is64Bit) {
+            $largeSize = 16 + 4 + strlen($iprp);
+            $meta = pack('N', 1).'meta'.pack('J', $largeSize).pack('N', 0).$iprp;
+        } else {
+            $meta = pack('N', 12 + strlen($iprp)).'meta'.pack('N', 0).$iprp;
+        }
+
+        return $ftyp.$meta.pack('N', 16).'mdat'.str_repeat('X', 8);
+    }
+
+    protected function validHeicContent(): string
+    {
+        return $this->buildSyntheticHeic(4032, 3024);
     }
 
     protected function guestCookie(): string
@@ -1331,5 +1348,75 @@ class UploadModuleFeatureTest extends TestCase
         $manifestAfter = $this->guestGet("/uploads/sessions/{$session->id}")->json();
         $this->assertEquals(1, $manifestAfter['stored_file_count']);
         $this->assertEquals($contentLen, $manifestAfter['total_stored_size']);
+    }
+
+    public function test_heic_dimension_guard_rules(): void
+    {
+        Queue::fake();
+        $session = $this->createGuestSession('heic_to_pdf');
+
+        $putHeic = function (string $clientFileId, string $payload, string $filename = 'test.heic') use ($session) {
+            $server = [
+                'CONTENT_LENGTH' => strlen($payload),
+                'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+                'HTTP_X_FILE_NAME' => $filename,
+                'HTTP_X_FILE_SIZE' => (string) strlen($payload),
+                'HTTP_ACCEPT' => 'application/json',
+            ];
+
+            return $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $payload);
+        };
+
+        // 1. 4032x3024 passes (12.2 MP <= 100 MP)
+        $res1 = $putHeic('f-4032', $this->buildSyntheticHeic(4032, 3024));
+        $res1->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        // 2. 8064x6048 passes (48.8 MP <= 100 MP)
+        $res2 = $putHeic('f-8064', $this->buildSyntheticHeic(8064, 6048));
+        $res2->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        // 3. 20000x20000 rejected with 422 image_dimensions_too_large (400 MP > 100 MP)
+        $res3 = $putHeic('f-20000', $this->buildSyntheticHeic(20000, 20000));
+        $res3->assertStatus(422)->assertJson([
+            'error_code' => 'image_dimensions_too_large',
+        ]);
+        $row3 = UploadFile::where('upload_session_id', $session->id)->where('client_file_id', 'f-20000')->first();
+        $this->assertNotNull($row3);
+        $this->assertEquals(UploadFile::STATUS_REJECTED, $row3->status);
+        $this->assertEquals('image_dimensions_too_large', $row3->error_code);
+
+        // 4. Multiple ispe boxes uses the maximum dimensions
+        // Primary is 512x512, but an extra ispe is 20000x20000 -> rejected
+        $multiBad = $this->buildSyntheticHeic(512, 512, [[20000, 20000]]);
+        $res4 = $putHeic('f-multi-bad', $multiBad);
+        $res4->assertStatus(422)->assertJson(['error_code' => 'image_dimensions_too_large']);
+
+        // Primary is 512x512, and extra ispe is 4032x3024 -> passes
+        $multiGood = $this->buildSyntheticHeic(512, 512, [[4032, 3024]]);
+        $res5 = $putHeic('f-multi-good', $multiGood);
+        $res5->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        // 5. 64-bit-size box parses cleanly
+        $res6 = $putHeic('f-64bit', $this->buildSyntheticHeic(4032, 3024, [], true));
+        $res6->assertStatus(200)->assertJson(['status' => 'stored']);
+
+        // 6. Truncated ispe rejected with 422 heic_unparseable
+        $validBytes = $this->buildSyntheticHeic(4032, 3024);
+        $truncatedBytes = substr($validBytes, 0, strpos($validBytes, 'ispe') + 6);
+        $res7 = $putHeic('f-truncated', $truncatedBytes);
+        $res7->assertStatus(422)->assertJson(['error_code' => 'heic_unparseable']);
+
+        // 7. Missing ispe rejected with 422 heic_unparseable
+        $ftyp = pack('N', 24).'ftyp'.'heic'.pack('N', 0).'mif1heic';
+        $emptyMeta = pack('N', 12).'meta'.pack('N', 0);
+        $missingIspeBytes = $ftyp.$emptyMeta.pack('N', 16).'mdat'.str_repeat('X', 8);
+        $res8 = $putHeic('f-missing-ispe', $missingIspeBytes);
+        $res8->assertStatus(422)->assertJson(['error_code' => 'heic_unparseable']);
+
+        // 8. PDF renamed as .heic is rejected by earlier MIME check
+        $pdfContent = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        $res9 = $putHeic('f-pdf-renamed', $pdfContent, 'spoofed.heic');
+        $res9->assertStatus(422);
+        $this->assertContains($res9->json('error_code'), ['unsupported_mime', 'extension_mime_mismatch']);
     }
 }
