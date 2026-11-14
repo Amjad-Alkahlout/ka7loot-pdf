@@ -621,7 +621,7 @@ class UploadSessionController extends Controller
         return response()->file($disk->path($thumbRelativePath), [
             'Content-Type' => 'image/jpeg',
             'Cache-Control' => 'private, max-age=3600',
-        ]);
+        ])->setPrivate()->setMaxAge(3600);
     }
 
     /**

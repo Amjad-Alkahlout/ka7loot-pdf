@@ -3,16 +3,20 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\UploadSessionController;
+use App\Jobs\GenerateUploadThumbnailJob;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
 use App\Models\User;
+use App\Services\Image\HeicConverterService;
 use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
+use App\Services\Upload\UploadThumbnailService;
 use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -967,5 +971,365 @@ class UploadModuleFeatureTest extends TestCase
             $response = $this->guestGet("/uploads/sessions/{$session->id}");
             $this->assertEquals(200, $response->getStatusCode(), "Request #{$i} to manifest failed with status {$response->getStatusCode()}");
         }
+    }
+
+    public function test_thumbnail_job_dispatch_rules(): void
+    {
+        Queue::fake();
+
+        // 1. heic_to_pdf session PUT dispatches GenerateUploadThumbnailJob
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $clientFileId = 'thumb-test-file-01';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'photo.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($content),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $res->assertStatus(200);
+
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
+
+        // 2. Idempotent re-PUT does NOT dispatch again
+        $rePutRes = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $rePutRes->assertStatus(200);
+
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
+
+        // 3. Rejected file does NOT dispatch
+        $badContent = 'not-a-valid-heic-content';
+        $badServer = [
+            'CONTENT_LENGTH' => strlen($badContent),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'bad.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($badContent),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $badRes = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/bad-file-02", [], $badServer, $badContent);
+        $badRes->assertStatus(422);
+
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
+
+        // 4. merge_pdf PUT does NOT dispatch
+        $mergeSession = $this->createGuestSession('merge_pdf');
+        $pdfContent = $this->validPdfContent();
+        $pdfServer = [
+            'CONTENT_LENGTH' => strlen($pdfContent),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'doc.pdf',
+            'HTTP_X_FILE_SIZE' => (string) strlen($pdfContent),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $mergeRes = $this->guestCall('PUT', "/uploads/sessions/{$mergeSession->id}/files/pdf-file-01", [], $pdfServer, $pdfContent);
+        $mergeRes->assertStatus(200);
+
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
+    }
+
+    public function test_thumbnail_job_execution_success(): void
+    {
+        Queue::fake();
+
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $clientFileId = 'thumb-exec-01';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'image.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($content),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $res->assertStatus(200);
+        $fileId = $res->json('id');
+
+        $file = UploadFile::findOrFail($fileId);
+        $this->assertEquals(UploadFile::THUMB_PENDING, $file->thumb_status);
+
+        // Mock HeicConverterService to create a valid JPEG
+        $mockConverter = $this->createMock(HeicConverterService::class);
+        $mockConverter->expects($this->once())->method('convertToJpeg')->willReturnCallback(function (string $input, string $output, int $quality) {
+            $im = imagecreatetruecolor(400, 300);
+            imagejpeg($im, $output, 85);
+            imagedestroy($im);
+
+            return ['output_path' => $output, 'size_bytes' => filesize($output)];
+        });
+        $this->app->instance(HeicConverterService::class, $mockConverter);
+
+        $job = new GenerateUploadThumbnailJob($fileId);
+        $job->handle(app(UploadThumbnailService::class));
+
+        $file->refresh();
+        $this->assertEquals(UploadFile::THUMB_READY, $file->thumb_status);
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $thumbPath = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId}.thumb.jpg";
+        $disk->assertExists($thumbPath);
+        $this->assertGreaterThan(0, $disk->size($thumbPath));
+    }
+
+    public function test_thumbnail_job_execution_converter_exception_marks_failed_without_breaking_stored_status(): void
+    {
+        Queue::fake();
+
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $clientFileId = 'thumb-fail-01';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'broken.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($content),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $res->assertStatus(200);
+        $fileId = $res->json('id');
+
+        $mockConverter = $this->createMock(HeicConverterService::class);
+        $mockConverter->expects($this->once())->method('convertToJpeg')->willThrowException(new \RuntimeException('Conversion crashed'));
+        $this->app->instance(HeicConverterService::class, $mockConverter);
+
+        $job = new GenerateUploadThumbnailJob($fileId);
+        $job->handle(app(UploadThumbnailService::class));
+
+        $file = UploadFile::findOrFail($fileId);
+        $this->assertEquals(UploadFile::THUMB_FAILED, $file->thumb_status);
+        $this->assertEquals('thumbnail_generation_failed', $file->error_code);
+        $this->assertEquals(UploadFile::STATUS_STORED, $file->status);
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $thumbPath = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId}.thumb.jpg";
+        $disk->assertMissing($thumbPath);
+    }
+
+    public function test_thumbnail_job_execution_quiet_exit_when_file_deleted_before_or_during_conversion(): void
+    {
+        Queue::fake();
+
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $clientFileId = 'thumb-deleted-01';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'deleted.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($content),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $fileId = $res->json('id');
+
+        // Case A: File deleted before job starts
+        UploadFile::where('id', $fileId)->delete();
+
+        $mockConverter = $this->createMock(HeicConverterService::class);
+        $mockConverter->expects($this->never())->method('convertToJpeg');
+        $this->app->instance(HeicConverterService::class, $mockConverter);
+
+        $job = new GenerateUploadThumbnailJob($fileId);
+        $job->handle(app(UploadThumbnailService::class));
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $thumbPath = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId}.thumb.jpg";
+        $disk->assertMissing($thumbPath);
+
+        // Case B: File deleted DURING conversion
+        $res2 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/thumb-during-del", [], $server, $content);
+        $fileId2 = $res2->json('id');
+
+        $mockConverterDuring = $this->createMock(HeicConverterService::class);
+        $mockConverterDuring->expects($this->once())->method('convertToJpeg')->willReturnCallback(function (string $input, string $output) use ($fileId2) {
+            UploadFile::where('id', $fileId2)->delete();
+            $im = imagecreatetruecolor(200, 200);
+            imagejpeg($im, $output, 80);
+            imagedestroy($im);
+
+            return ['output_path' => $output, 'size_bytes' => filesize($output)];
+        });
+        $this->app->instance(HeicConverterService::class, $mockConverterDuring);
+
+        $job2 = new GenerateUploadThumbnailJob($fileId2);
+        $job2->handle(app(UploadThumbnailService::class));
+
+        $thumbPath2 = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId2}.thumb.jpg";
+        $disk->assertMissing($thumbPath2);
+    }
+
+    public function test_thumbnail_endpoint_responses_and_ownership_isolation(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $clientFileId = 'thumb-endpoint-01';
+
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'test.heic',
+            'HTTP_X_FILE_SIZE' => (string) strlen($content),
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+        $fileId = $res->json('id');
+        $file = UploadFile::findOrFail($fileId);
+
+        // 1. Pending thumbnail returns 404 with thumbnail_not_ready
+        $pendingRes = $this->guestCall('GET', "/uploads/sessions/{$session->id}/files/{$clientFileId}/thumbnail", [], ['HTTP_ACCEPT' => 'application/json']);
+        $pendingRes->assertStatus(404)
+            ->assertJson([
+                'error_code' => 'thumbnail_not_ready',
+            ]);
+
+        // 2. Ready thumbnail returns 200 image/jpeg with Cache-Control
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $thumbRelativePath = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId}.thumb.jpg";
+        $disk->put($thumbRelativePath, $this->validJpegContent());
+        $file->update(['thumb_status' => UploadFile::THUMB_READY]);
+
+        $readyRes = $this->guestCall('GET', "/uploads/sessions/{$session->id}/files/{$clientFileId}/thumbnail");
+        $readyRes->assertStatus(200);
+        $this->assertEquals('image/jpeg', $readyRes->headers->get('Content-Type'));
+        $this->assertStringContainsString('private', (string) $readyRes->headers->get('Cache-Control'));
+        $this->assertStringContainsString('max-age=3600', (string) $readyRes->headers->get('Cache-Control'));
+
+        // 3. Different guest or caller returns 404 (ownership isolation)
+        $unauthRes = $this->call('GET', "/uploads/sessions/{$session->id}/files/{$clientFileId}/thumbnail");
+        $unauthRes->assertStatus(404);
+    }
+
+    public function test_manifest_includes_thumb_url_only_when_ready(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'file-pending',
+            'original_name' => 'f1.heic',
+            'declared_size' => 1000,
+            'stored_size' => 1000,
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_PENDING,
+        ]);
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'file-ready',
+            'original_name' => 'f2.heic',
+            'declared_size' => 1000,
+            'stored_size' => 1000,
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_READY,
+        ]);
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'file-failed',
+            'original_name' => 'f3.heic',
+            'declared_size' => 1000,
+            'stored_size' => 1000,
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_FAILED,
+        ]);
+
+        $res = $this->guestGet("/uploads/sessions/{$session->id}");
+        $res->assertStatus(200);
+        $files = collect($res->json('files'))->keyBy('client_file_id');
+
+        $this->assertNull($files['file-pending']['thumb_url']);
+        $this->assertNotNull($files['file-ready']['thumb_url']);
+        $this->assertStringContainsString("/uploads/sessions/{$session->id}/files/file-ready/thumbnail", $files['file-ready']['thumb_url']);
+        $this->assertNull($files['file-failed']['thumb_url']);
+    }
+
+    public function test_cleanup_command_thumbnail_awareness(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $baseDir = config('uploads.directory', 'uploads');
+
+        $storedFile = UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'file-stored',
+            'original_name' => 'valid.heic',
+            'declared_size' => 1000,
+            'stored_size' => 1000,
+            'storage_path' => "{$baseDir}/{$session->id}/stored.bin",
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_READY,
+        ]);
+
+        $validThumbPath = "{$baseDir}/{$session->id}/{$storedFile->id}.thumb.jpg";
+        $disk->put($validThumbPath, 'valid thumb bytes');
+        $disk->put($storedFile->storage_path, 'valid bin bytes');
+
+        // Create an orphan thumbnail whose file does not exist in DB
+        $orphanFileId = '00000000-0000-0000-0000-000000000099';
+        $orphanThumbPath = "{$baseDir}/{$session->id}/{$orphanFileId}.thumb.jpg";
+        $disk->put($orphanThumbPath, 'orphan thumb bytes');
+
+        // Age both thumbnails beyond orphan grace period (60 min)
+        touch($disk->path($validThumbPath), now()->subMinutes(120)->timestamp);
+        touch($disk->path($orphanThumbPath), now()->subMinutes(120)->timestamp);
+
+        // Run cleanup
+        $this->artisan('app:cleanup-uploads')
+            ->assertSuccessful();
+
+        // Valid thumbnail for stored file must be preserved
+        $disk->assertExists($validThumbPath);
+
+        // Orphan thumbnail must be pruned
+        $disk->assertMissing($orphanThumbPath);
+    }
+
+    public function test_thumbnail_does_not_consume_session_quotas(): void
+    {
+        $session = $this->createGuestSession('heic_to_pdf');
+        $content = $this->validHeicContent();
+        $contentLen = strlen($content);
+
+        $server = [
+            'CONTENT_LENGTH' => $contentLen,
+            'HTTP_CONTENT_TYPE' => 'application/octet-stream',
+            'HTTP_X_FILE_NAME' => 'photo.heic',
+            'HTTP_X_FILE_SIZE' => (string) $contentLen,
+            'HTTP_ACCEPT' => 'application/json',
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/quota-file-01", [], $server, $content);
+        $res->assertStatus(200);
+        $fileId = $res->json('id');
+
+        // Check manifest before thumbnail
+        $manifestBefore = $this->guestGet("/uploads/sessions/{$session->id}")->json();
+        $this->assertEquals(1, $manifestBefore['stored_file_count']);
+        $this->assertEquals($contentLen, $manifestBefore['total_stored_size']);
+
+        // Generate thumbnail file on disk
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $thumbPath = config('uploads.directory', 'uploads')."/{$session->id}/{$fileId}.thumb.jpg";
+        $disk->put($thumbPath, str_repeat('X', 50000)); // 50KB thumbnail
+        UploadFile::where('id', $fileId)->update(['thumb_status' => UploadFile::THUMB_READY]);
+
+        // Check manifest after thumbnail: quotas must be completely unchanged!
+        $manifestAfter = $this->guestGet("/uploads/sessions/{$session->id}")->json();
+        $this->assertEquals(1, $manifestAfter['stored_file_count']);
+        $this->assertEquals($contentLen, $manifestAfter['total_stored_size']);
     }
 }
