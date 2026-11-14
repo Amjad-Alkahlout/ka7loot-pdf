@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\UploadSessionController;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
 use App\Models\User;
@@ -9,6 +10,9 @@ use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
 use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -266,7 +270,7 @@ class UploadModuleFeatureTest extends TestCase
 
     public function test_stale_uploading_reservation_rules_and_attempt_token_isolation(): void
     {
-        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:00:00');
+        Carbon::setTestNow('2026-11-15 12:00:00');
         $session = $this->createGuestSession('merge_pdf');
         $clientFileId = 'stale-token-file-id';
 
@@ -288,13 +292,13 @@ class UploadModuleFeatureTest extends TestCase
         ];
 
         // 1. No takeover before stale threshold (at 120s, threshold is 180s)
-        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:02:00');
+        Carbon::setTestNow('2026-11-15 12:02:00');
         $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content)
             ->assertStatus(409)
             ->assertJson(['error_code' => 'upload_in_progress']);
 
         // 2. last_progress_at updates prevent takeover even if created_at was long ago
-        \Illuminate\Support\Carbon::setTestNow('2026-11-15 12:10:00'); // 10 minutes later
+        Carbon::setTestNow('2026-11-15 12:10:00'); // 10 minutes later
         UploadFile::where('id', $file->id)->update(['last_progress_at' => now()->subSeconds(30)]); // 30s ago
         $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content)
             ->assertStatus(409)
@@ -309,14 +313,14 @@ class UploadModuleFeatureTest extends TestCase
         $this->assertEquals(UploadFile::STATUS_STORED, $refreshed->status);
         $this->assertNotEquals('initial-token-11111111111111111111111111111111111111111111111111111111', $refreshed->attempt_token);
 
-        \Illuminate\Support\Carbon::setTestNow();
+        Carbon::setTestNow();
     }
 
     public function test_superseded_writer_gets_409_and_its_part_is_deleted_without_duplicate_bins(): void
     {
         $session = $this->createGuestSession('merge_pdf');
         $clientFileId = 'interleaved-file-id';
-        $disk = \Illuminate\Support\Facades\Storage::disk($this->disk);
+        $disk = Storage::disk($this->disk);
 
         // Attempt 1 creates reservation
         $token1 = 'token-attempt-1111111111111111111111111111111111111111111111111111111';
@@ -350,15 +354,15 @@ class UploadModuleFeatureTest extends TestCase
         $disk->assertExists($binPath);
 
         // Attempt 1 now attempts heartbeat update: 0 rows affected
-        $affected = \Illuminate\Support\Facades\DB::table('upload_files')
+        $affected = DB::table('upload_files')
             ->where('id', $file->id)
             ->where('attempt_token', $token1)
             ->update(['last_progress_at' => now()]);
         $this->assertEquals(0, $affected);
 
         // If Attempt 1 attempts to finalize with its superseded token, it receives 409 and deletes its part
-        $controller = app(\App\Http\Controllers\UploadSessionController::class);
-        $request1 = \Illuminate\Http\Request::create(
+        $controller = app(UploadSessionController::class);
+        $request1 = Request::create(
             "/uploads/sessions/{$session->id}/files/{$clientFileId}",
             'PUT',
             [],
@@ -370,11 +374,12 @@ class UploadModuleFeatureTest extends TestCase
         $request1->headers->set('X-XSRF-TOKEN', 'test');
 
         // Simulate Attempt 1 attempting to execute transaction with outdated attempt_token
-        $finalized = \Illuminate\Support\Facades\DB::transaction(function () use ($file, $token1) {
+        $finalized = DB::transaction(function () use ($file, $token1) {
             $lockedFile = UploadFile::where('id', $file->id)->lockForUpdate()->first();
             if (! $lockedFile || $lockedFile->status !== UploadFile::STATUS_UPLOADING || $lockedFile->attempt_token !== $token1) {
                 return false;
             }
+
             return true;
         });
         $this->assertFalse($finalized);
