@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class CleanupUploadsCommand extends Command
@@ -20,8 +21,15 @@ class CleanupUploadsCommand extends Command
             $this->info('Running uploads cleanup in DRY-RUN mode. No changes will be applied.');
         }
 
-        if (! \Illuminate\Support\Facades\Schema::hasTable('upload_sessions') || ! \Illuminate\Support\Facades\Schema::hasTable('upload_files')) {
+        if (! Schema::hasTable('upload_sessions') || ! Schema::hasTable('upload_files')) {
+            if (app()->isProduction()) {
+                $this->error('Upload tables do not exist in production.');
+
+                return Command::FAILURE;
+            }
+
             $this->info('Upload tables do not exist yet. Skipping cleanup.');
+
             return Command::SUCCESS;
         }
 
@@ -72,7 +80,7 @@ class CleanupUploadsCommand extends Command
         foreach ($expiredSessions as $session) {
             $expiredSessionsCount++;
             if (! $isDryRun) {
-                $sessionDir = $baseDir . '/' . $session->id;
+                $sessionDir = $baseDir.'/'.$session->id;
                 $disk->deleteDirectory($sessionDir);
                 $session->files()->delete();
                 $session->delete();
@@ -87,7 +95,7 @@ class CleanupUploadsCommand extends Command
         foreach ($consumedSessions as $session) {
             $consumedSessionsCount++;
             if (! $isDryRun) {
-                $sessionDir = $baseDir . '/' . $session->id;
+                $sessionDir = $baseDir.'/'.$session->id;
                 $disk->deleteDirectory($sessionDir);
                 $session->files()->delete();
                 $session->delete();

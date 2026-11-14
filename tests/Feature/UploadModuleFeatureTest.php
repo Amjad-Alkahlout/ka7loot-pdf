@@ -662,4 +662,16 @@ class UploadModuleFeatureTest extends TestCase
         $this->assertEquals(UploadFile::STATUS_REJECTED, $missingFile->fresh()->status);
         $this->assertEquals('file_missing', $missingFile->fresh()->error_code);
     }
+
+    public function test_cleanup_command_fails_in_production_when_tables_missing(): void
+    {
+        $this->app->detectEnvironment(fn () => 'production');
+
+        \Illuminate\Support\Facades\Schema::dropIfExists('upload_files');
+        \Illuminate\Support\Facades\Schema::dropIfExists('upload_sessions');
+
+        $this->artisan('app:cleanup-uploads')
+            ->assertFailed()
+            ->expectsOutputToContain('Upload tables do not exist in production');
+    }
 }
