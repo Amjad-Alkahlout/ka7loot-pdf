@@ -7,6 +7,7 @@ use App\Models\UploadSession;
 use App\Models\User;
 use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
+use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -16,6 +17,7 @@ class UploadModuleFeatureTest extends TestCase
     use RefreshDatabase;
 
     protected string $disk = 'local';
+
     protected string $guestSessionId = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 
     protected function setUp(): void
@@ -42,14 +44,14 @@ class UploadModuleFeatureTest extends TestCase
             return (string) file_get_contents($fixturePath);
         }
 
-        return "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" . str_repeat("\x00", 64);
+        return "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic".str_repeat("\x00", 64);
     }
 
     protected function guestCookie(): string
     {
-        $prefix = \Illuminate\Cookie\CookieValuePrefix::create(config('session.cookie'), app('encrypter')->getKey());
+        $prefix = CookieValuePrefix::create(config('session.cookie'), app('encrypter')->getKey());
 
-        return encrypt($prefix . $this->guestSessionId, false);
+        return encrypt($prefix.$this->guestSessionId, false);
     }
 
     protected function createGuestSession(string $tool): UploadSession
@@ -185,8 +187,8 @@ class UploadModuleFeatureTest extends TestCase
             'stored_size' => strlen($content),
         ]);
 
-        Storage::disk($this->disk)->assertExists(config('uploads.directory') . "/{$session->id}/{$fileId}.bin");
-        Storage::disk($this->disk)->assertMissing(config('uploads.directory') . "/{$session->id}/{$fileId}.part");
+        Storage::disk($this->disk)->assertExists(config('uploads.directory')."/{$session->id}/{$fileId}.bin");
+        Storage::disk($this->disk)->assertMissing(config('uploads.directory')."/{$session->id}/{$fileId}.part");
 
         // Duplicate PUT with identical client_file_id and Content-Length
         $res2 = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
@@ -217,7 +219,7 @@ class UploadModuleFeatureTest extends TestCase
             ->assertStatus(200);
 
         // Second PUT with a different size
-        $differentContent = $content . "\n% extra comment padding";
+        $differentContent = $content."\n% extra comment padding";
         $serverDiff = [
             'CONTENT_LENGTH' => strlen($differentContent),
             'HTTP_CONTENT_LENGTH' => strlen($differentContent),
@@ -337,7 +339,7 @@ class UploadModuleFeatureTest extends TestCase
             ]);
 
         // Verify no .part file was left behind
-        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory') . "/{$session->id}");
+        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory')."/{$session->id}");
         $this->assertEmpty($allFiles);
     }
 
@@ -359,7 +361,7 @@ class UploadModuleFeatureTest extends TestCase
                 'error_code' => 'content_length_mismatch',
             ]);
 
-        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory') . "/{$session->id}");
+        $allFiles = Storage::disk($this->disk)->allFiles(config('uploads.directory')."/{$session->id}");
         $this->assertEmpty($allFiles);
     }
 
@@ -533,6 +535,16 @@ class UploadModuleFeatureTest extends TestCase
         $fileBId = $resB->json('id');
 
         $service = app(UploadSessionService::class);
+        $resolver = app(UploadedFileResolver::class);
+        $owner = ['user_id' => null, 'guest_key' => $session->guest_key];
+
+        // 0. Resolver requires consuming status (rejects open)
+        try {
+            $resolver->forProcessing($session->id, [$fileBId, $fileAId], $owner);
+            $this->fail('Expected RuntimeException when resolving open session.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('invalid status', $e->getMessage());
+        }
 
         // 1. First claim succeeds
         $claimed = $service->claimForProcessing($session, [$fileBId, $fileAId]);
@@ -570,7 +582,7 @@ class UploadModuleFeatureTest extends TestCase
         $baseDir = config('uploads.directory', 'uploads');
 
         // 1. Stale .part file older than 30 minutes
-        $stalePartPath = $baseDir . '/session-stale/old_upload.part';
+        $stalePartPath = $baseDir.'/session-stale/old_upload.part';
         $disk->put($stalePartPath, 'incomplete payload');
         touch($disk->path($stalePartPath), now()->subMinutes(45)->timestamp);
 
@@ -584,7 +596,7 @@ class UploadModuleFeatureTest extends TestCase
             'max_file_bytes' => 52428800,
             'expires_at' => now()->subHour(),
         ]);
-        $disk->put($baseDir . "/{$expiredSession->id}/file1.bin", 'dummy');
+        $disk->put($baseDir."/{$expiredSession->id}/file1.bin", 'dummy');
 
         // 3. Consumed session older than 10 minutes
         $consumedSession = UploadSession::create([
@@ -597,10 +609,10 @@ class UploadModuleFeatureTest extends TestCase
             'expires_at' => now()->addHour(),
         ]);
         UploadSession::where('id', $consumedSession->id)->update(['updated_at' => now()->subMinutes(15)]);
-        $disk->put($baseDir . "/{$consumedSession->id}/file2.bin", 'dummy');
+        $disk->put($baseDir."/{$consumedSession->id}/file2.bin", 'dummy');
 
         // 4. Orphan disk file older than 60 minutes with no DB record
-        $orphanFilePath = $baseDir . '/orphan-session/orphan.bin';
+        $orphanFilePath = $baseDir.'/orphan-session/orphan.bin';
         $disk->put($orphanFilePath, 'orphan data');
         touch($disk->path($orphanFilePath), now()->subMinutes(90)->timestamp);
 
@@ -619,7 +631,7 @@ class UploadModuleFeatureTest extends TestCase
             'client_file_id' => 'missing-on-disk-file',
             'original_name' => 'doc.pdf',
             'status' => UploadFile::STATUS_STORED,
-            'storage_path' => $baseDir . "/{$activeSession->id}/non_existent.bin",
+            'storage_path' => $baseDir."/{$activeSession->id}/non_existent.bin",
         ]);
 
         // Run dry-run first

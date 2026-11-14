@@ -13,9 +13,9 @@ class UploadedFileResolver
     /**
      * Resolve and verify uploaded files for backend tool processing in requested order.
      *
-     * @param string $sessionId UploadSession UUID
-     * @param array<string> $orderedFileIds Ordered list of file UUIDs (or client_file_ids)
-     * @param array{user_id: int|null, guest_key: string|null} $owner Owner identity
+     * @param  string  $sessionId  UploadSession UUID
+     * @param  array<string>  $orderedFileIds  Ordered list of file UUIDs (or client_file_ids)
+     * @param  array{user_id: int|null, guest_key: string|null}  $owner  Owner identity
      * @return array<int, array{
      *     id: string,
      *     original_name: string,
@@ -23,6 +23,7 @@ class UploadedFileResolver
      *     size: int,
      *     mime: string
      * }>
+     *
      * @throws ModelNotFoundException
      * @throws RuntimeException
      */
@@ -31,16 +32,16 @@ class UploadedFileResolver
         /** @var UploadSession|null $session */
         $session = UploadSession::find($sessionId);
         if (! $session) {
-            throw (new ModelNotFoundException())->setModel(UploadSession::class, $sessionId);
+            throw (new ModelNotFoundException)->setModel(UploadSession::class, $sessionId);
         }
 
         $userId = $owner['user_id'] ?? null;
         $guestKey = $owner['guest_key'] ?? null;
         if (! $session->isOwnedBy($userId, $guestKey)) {
-            throw (new ModelNotFoundException())->setModel(UploadSession::class, $sessionId);
+            throw (new ModelNotFoundException)->setModel(UploadSession::class, $sessionId);
         }
 
-        if ($session->status !== UploadSession::STATUS_OPEN && $session->status !== UploadSession::STATUS_CONSUMING) {
+        if ($session->status !== UploadSession::STATUS_CONSUMING) {
             throw new RuntimeException("Upload session [{$sessionId}] is in invalid status [{$session->status}] for processing.");
         }
 
