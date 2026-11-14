@@ -263,6 +263,38 @@ class UploadModuleFeatureTest extends TestCase
             ]);
     }
 
+    public function test_stale_uploading_reservation_is_taken_over_after_stale_seconds(): void
+    {
+        $session = $this->createGuestSession('merge_pdf');
+        $clientFileId = 'stale-file-id';
+
+        $staleFile = UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => $clientFileId,
+            'original_name' => 'document.pdf',
+            'declared_size' => 1024,
+            'status' => UploadFile::STATUS_UPLOADING,
+        ]);
+
+        UploadFile::where('id', $staleFile->id)->update(['updated_at' => now()->subSeconds(130)]);
+
+        $content = $this->validPdfContent();
+        $server = [
+            'CONTENT_LENGTH' => strlen($content),
+            'HTTP_CONTENT_LENGTH' => strlen($content),
+            'HTTP_X_FILE_NAME' => rawurlencode('document.pdf'),
+        ];
+
+        $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
+
+        $res->assertStatus(200)
+            ->assertJson([
+                'status' => 'stored',
+            ]);
+
+        $this->assertEquals(UploadFile::STATUS_STORED, $staleFile->fresh()->status);
+    }
+
     public function test_previously_rejected_file_returns_422(): void
     {
         $session = $this->createGuestSession('merge_pdf');

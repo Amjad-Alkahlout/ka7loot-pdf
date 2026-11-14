@@ -161,7 +161,7 @@ class UploadSessionController extends Controller
 
         $diskName = config('uploads.disk', 'local');
         $disk = Storage::disk($diskName);
-        $directory = config('uploads.directory', 'uploads') . '/' . $session->id;
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
         $profile = config("uploads.profiles.{$session->tool}", []);
 
         // 1. Transaction to evaluate idempotency and reserve quota
@@ -187,7 +187,35 @@ class UploadSessionController extends Controller
                 }
 
                 if ($existing->status === UploadFile::STATUS_UPLOADING) {
-                    return ['type' => 'in_progress'];
+                    $staleSeconds = (int) config('uploads.uploading_stale_seconds', 120);
+                    $isStale = $existing->updated_at && $existing->updated_at->lt(now()->subSeconds($staleSeconds));
+
+                    if (! $isStale) {
+                        return ['type' => 'in_progress'];
+                    }
+
+                    // Stale reservation takeover: reclaim abandoned reservation
+                    $existing->update([
+                        'original_name' => $originalName,
+                        'declared_size' => $contentLength,
+                        'updated_at' => now(),
+                    ]);
+
+                    $stalePart = config('uploads.directory', 'uploads') . '/' . $lockedSession->id . '/' . $existing->id . '.part';
+                    Storage::disk(config('uploads.disk', 'local'))->delete($stalePart);
+
+                    $otherActiveFiles = UploadFile::where('upload_session_id', $lockedSession->id)
+                        ->where('id', '!=', $existing->id)
+                        ->whereIn('status', [UploadFile::STATUS_STORED, UploadFile::STATUS_UPLOADING])
+                        ->get();
+                    $otherBytes = (int) $otherActiveFiles->sum(fn ($f) => $f->stored_size ?? $f->declared_size ?? 0);
+                    $remainingSessionBytes = (int) $lockedSession->max_total_bytes - $otherBytes;
+
+                    return [
+                        'type' => 'reserved',
+                        'file' => $existing,
+                        'remaining_session_bytes' => $remainingSessionBytes,
+                    ];
                 }
 
                 if ($existing->status === UploadFile::STATUS_REJECTED) {
@@ -301,8 +329,8 @@ class UploadSessionController extends Controller
 
         // 3. Stream raw php://input to disk (.part)
         $disk->makeDirectory($directory);
-        $partRelativePath = $directory . '/' . $fileRecord->id . '.part';
-        $binRelativePath = $directory . '/' . $fileRecord->id . '.bin';
+        $partRelativePath = $directory.'/'.$fileRecord->id.'.part';
+        $binRelativePath = $directory.'/'.$fileRecord->id.'.bin';
         $absolutePartPath = $disk->path($partRelativePath);
         $absoluteBinPath = $disk->path($binRelativePath);
 
@@ -441,9 +469,9 @@ class UploadSessionController extends Controller
         }
 
         $disk = Storage::disk(config('uploads.disk', 'local'));
-        $directory = config('uploads.directory', 'uploads') . '/' . $session->id;
-        $partPath = $directory . '/' . $file->id . '.part';
-        $binPath = $file->storage_path ?: ($directory . '/' . $file->id . '.bin');
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
+        $partPath = $directory.'/'.$file->id.'.part';
+        $binPath = $file->storage_path ?: ($directory.'/'.$file->id.'.bin');
 
         $disk->delete($partPath);
         $disk->delete($binPath);
@@ -475,7 +503,7 @@ class UploadSessionController extends Controller
         }
 
         $disk = Storage::disk(config('uploads.disk', 'local'));
-        $directory = config('uploads.directory', 'uploads') . '/' . $session->id;
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
         $disk->deleteDirectory($directory);
 
         UploadFile::where('upload_session_id', $session->id)->delete();
