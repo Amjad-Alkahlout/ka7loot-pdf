@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\GenerateUploadThumbnailJob;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
 use App\Services\Upload\UploadContentValidator;
@@ -462,7 +463,17 @@ class UploadSessionController extends Controller
         }
 
         // 5. Atomic rename and finalize record inside transaction
-        $finalized = DB::transaction(function () use ($fileRecord, $attemptToken, $validation, $binRelativePath, $absolutePartPath, $absoluteBinPath) {
+        $shouldGenerateThumbnail = in_array(
+            $session->tool,
+            config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf']),
+            true
+        );
+
+        $initialThumbStatus = $shouldGenerateThumbnail
+            ? UploadFile::THUMB_PENDING
+            : UploadFile::THUMB_NONE;
+
+        $finalized = DB::transaction(function () use ($fileRecord, $attemptToken, $validation, $binRelativePath, $absolutePartPath, $absoluteBinPath, $initialThumbStatus) {
             /** @var UploadFile|null $lockedFile */
             $lockedFile = UploadFile::where('id', $fileRecord->id)->lockForUpdate()->first();
             if (! $lockedFile || $lockedFile->status !== UploadFile::STATUS_UPLOADING || $lockedFile->attempt_token !== $attemptToken) {
@@ -477,6 +488,7 @@ class UploadSessionController extends Controller
                 'detected_mime' => $validation['mime'],
                 'sha256' => $validation['sha256'] ?? null,
                 'storage_path' => $binRelativePath,
+                'thumb_status' => $initialThumbStatus,
                 'error_code' => null,
             ]);
 
@@ -490,6 +502,10 @@ class UploadSessionController extends Controller
                 'error_code' => 'reservation_lost',
                 'message' => 'Upload reservation was superseded by another attempt.',
             ], 409);
+        }
+
+        if ($shouldGenerateThumbnail) {
+            GenerateUploadThumbnailJob::dispatch($fileRecord->id)->afterCommit();
         }
 
         $fileRecord->refresh();
