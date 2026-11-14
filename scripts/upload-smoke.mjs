@@ -3,7 +3,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:8088';
 const BASE_HOST = '127.0.0.1';
@@ -168,10 +168,57 @@ function record(name, pass, evidence, timing = null) {
   console.log(`[${pass ? 'PASS' : 'FAIL'}] ${name}${timing ? ` (${timing}ms)` : ''} - ${evidence}`);
 }
 
+let serveProcess = null;
+
+async function ensureServerRunning() {
+  const isUp = await new Promise((resolve) => {
+    const req = http.get('http://127.0.0.1:8088/', (res) => resolve(true));
+    req.on('error', () => resolve(false));
+    req.setTimeout(500, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+
+  if (isUp) {
+    return;
+  }
+
+  console.log('>>> [Server] Starting php artisan serve on port 8088...');
+  serveProcess = spawn('php', ['artisan', 'serve', '--port=8088'], {
+    env: {
+      ...process.env,
+      DB_DATABASE: 'pdf_upload_scratch',
+    },
+    stdio: 'ignore',
+    detached: false,
+  });
+
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const up = await new Promise((resolve) => {
+      const req = http.get('http://127.0.0.1:8088/', (res) => resolve(true));
+      req.on('error', () => resolve(false));
+      req.setTimeout(500, () => {
+        req.destroy();
+        resolve(false);
+      });
+    });
+    if (up) {
+      console.log(`>>> [Server] Server ready on http://127.0.0.1:8088 (PID: ${serveProcess.pid})`);
+      return;
+    }
+  }
+
+  throw new Error('Failed to start php artisan serve on port 8088 within 10s.');
+}
+
 async function run() {
-  console.log('--- Starting Upload Smoke Verification Suite ---');
-  const jar1 = new CookieJar();
-  await initSession(jar1);
+  try {
+    await ensureServerRunning();
+    console.log('--- Starting Upload Smoke Verification Suite ---');
+    const jar1 = new CookieJar();
+    await initSession(jar1);
 
   const payload2Mb = buildHeicPayload(2 * 1024 * 1024);
   console.log(`Prepared ~2 MB HEIC payload (${payload2Mb.length} bytes).`);
@@ -712,12 +759,301 @@ async function run() {
     record('Scenario 13: Cleanup command dry-run & real run', false, `Exception: ${e.message}`);
   }
 
+  // Scenario 14: Real-Fixture Measurement (runs when HEIC_REAL_FIXTURE_DIR is set)
+  await runRealFixtureBenchmark();
+
   console.log('\n--- Smoke Test Summary ---');
   const allPass = results.every((r) => r.pass);
   console.log(`Total: ${results.length}, Passed: ${results.filter((r) => r.pass).length}, Failed: ${results.filter((r) => !r.pass).length}`);
-  if (!allPass) {
-    process.exit(1);
+    if (!allPass) {
+      process.exit(1);
+    }
+  } finally {
+    if (serveProcess && serveProcess.pid) {
+      stopProcessByPid(serveProcess.pid);
+    }
   }
+}
+
+function percentile(arr, p) {
+  if (!arr || arr.length === 0) return 0;
+  const sorted = [...arr].sort((a, b) => a - b);
+  const index = (p / 100) * (sorted.length - 1);
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  const weight = index - lower;
+  return Math.round((sorted[lower] * (1 - weight) + sorted[upper] * weight) * 100) / 100;
+}
+
+function startQueueWorker() {
+  const child = spawn(
+    'php',
+    ['artisan', 'queue:listen', '--queue=default,thumbnails', '--tries=1', '--timeout=0'],
+    {
+      env: {
+        ...process.env,
+        DB_DATABASE: 'pdf_upload_scratch',
+      },
+      stdio: 'ignore',
+      detached: false,
+    }
+  );
+  console.log(`\n>>> [Worker] Started queue worker PID: ${child.pid}`);
+  return child;
+}
+
+function stopProcessByPid(pid) {
+  if (!pid) return;
+  console.log(`>>> [Worker] Stopping queue worker PID: ${pid}`);
+  try {
+    execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
+  } catch (e) {
+    // Already terminated
+  }
+}
+
+async function runRealFixtureBenchmark() {
+  const fixtureDir = process.env.HEIC_REAL_FIXTURE_DIR;
+  if (!fixtureDir || !fs.existsSync(fixtureDir)) {
+    console.log('\n[Benchmark] HEIC_REAL_FIXTURE_DIR not set or does not exist. Skipping real fixture benchmark.');
+    return;
+  }
+
+  const rawFiles = fs.readdirSync(fixtureDir).filter((f) => f.toUpperCase().endsWith('.HEIC')).sort();
+  if (rawFiles.length < 3) {
+    console.log(`\n[Benchmark] Found ${rawFiles.length} HEIC files in ${fixtureDir}; requires >= 3. Skipping.`);
+    return;
+  }
+
+  console.log(`\n================================================================`);
+  console.log(`=== STEP 3: REAL-FIXTURE BENCHMARK & MEASUREMENT             ===`);
+  console.log(`================================================================`);
+  console.log(`Found ${rawFiles.length} real HEIC fixtures in ${fixtureDir}.`);
+
+  const realFiles = rawFiles.map((name) => {
+    const fullPath = path.join(fixtureDir, name);
+    return {
+      name,
+      fullPath,
+      buffer: fs.readFileSync(fullPath),
+      size: fs.statSync(fullPath).size,
+    };
+  });
+
+  // Part a: Direct conversion benchmark
+  console.log('\n--- Part a: Direct Conversion (HeicConverterService + GD Resize) ---');
+  const directScript = 'C:/Users/pdx/.gemini/antigravity-acp/brain/51b35a29-a48c-4640-a030-07e0196e978e/scratch/measure-direct.php';
+  let directResults = [];
+  try {
+    const directOutput = execSync(`php "${directScript}"`, {
+      env: {
+        ...process.env,
+        DB_DATABASE: 'pdf_upload_scratch',
+        HEIC_REAL_FIXTURE_DIR: fixtureDir,
+      },
+      encoding: 'utf8',
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    const jsonMatch = directOutput.match(/\[[\s\S]*\]/);
+    if (jsonMatch) {
+      directResults = JSON.parse(jsonMatch[0]);
+    }
+  } catch (err) {
+    console.error('Direct conversion measurement failed:', err.message);
+  }
+
+  if (directResults.length > 0) {
+    console.log('File Name      | Input Size   | Thumb Size | Dimensions | Wall-clock (ms) | StdDev (Variance)');
+    console.log('---------------|--------------|------------|------------|-----------------|------------------');
+    const durations = [];
+    for (const r of directResults) {
+      durations.push(r.duration_ms);
+      console.log(
+        `${r.filename.padEnd(14)} | ${String(r.input_bytes).padStart(12)} | ${String(r.thumb_bytes).padStart(10)} | ${(r.width + 'x' + r.height).padStart(10)} | ${String(r.duration_ms).padStart(15)} | ${String(r.pixel_stddev).padStart(17)}`
+      );
+    }
+    const medianDur = percentile(durations, 50);
+    const maxDur = Math.max(...durations);
+    console.log(`\nDirect Conversion Summary: Median = ${medianDur} ms, Max = ${maxDur} ms`);
+  }
+
+  // Build 36-file batch cycling the real files
+  const batch36 = Array.from({ length: 36 }, (_, i) => {
+    const source = realFiles[i % realFiles.length];
+    return {
+      clientFileId: `real-f-${i + 1}`,
+      name: `photo_${i + 1}_${source.name}`,
+      buffer: source.buffer,
+      size: source.size,
+    };
+  });
+
+  const totalBytes36 = batch36.reduce((acc, f) => acc + f.size, 0);
+  console.log(`Batch of 36 files prepared: total ${(totalBytes36 / (1024 * 1024)).toFixed(2)} MB.`);
+
+  async function executeUploadRun(runName, concurrency, waitForThumbnails = false) {
+    console.log(`\n--- Starting ${runName} (concurrency: ${concurrency}) ---`);
+    const jar = new CookieJar();
+    await initSession(jar);
+
+    const sessionRes = await request(jar, '/uploads/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool: 'heic_to_pdf' }),
+    });
+
+    if (sessionRes.status !== 201) {
+      throw new Error(`Failed to create session for ${runName}: ${sessionRes.status}`);
+    }
+    const sessionId = sessionRes.data.id;
+
+    const putLatencies = [];
+    const putFinishTimes = new Map();
+    const manifestLatencies = [];
+    let pollingActive = true;
+    let latestManifest = null;
+
+    const pollLoop = (async () => {
+      while (pollingActive) {
+        const t0 = Date.now();
+        const pRes = await request(jar, `/uploads/sessions/${sessionId}`);
+        const t1 = Date.now();
+        manifestLatencies.push(t1 - t0);
+        if (pRes.data) {
+          latestManifest = pRes.data;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+    })();
+
+    const runStart = Date.now();
+
+    await pool(batch36, concurrency, async (file) => {
+      const t0 = Date.now();
+      const res = await request(jar, `/uploads/sessions/${sessionId}/files/${file.clientFileId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Length': String(file.size),
+          'X-File-Name': encodeURIComponent(file.name),
+        },
+        body: file.buffer,
+      });
+      const t1 = Date.now();
+      putLatencies.push(t1 - t0);
+      if (res.status === 200) {
+        putFinishTimes.set(file.clientFileId, t1);
+      } else {
+        console.warn(`PUT failed for ${file.clientFileId}: status ${res.status}`, res.data);
+      }
+    });
+
+    const timeToAllStored = Date.now() - runStart;
+    console.log(`[${runName}] All 36 files PUT complete in ${timeToAllStored} ms.`);
+
+    let terminalDuration = null;
+    let failedCount = 0;
+    const storedToReadyTimes = [];
+
+    if (waitForThumbnails) {
+      console.log(`[${runName}] Waiting for all 36 thumbnails to reach terminal status (ready/failed)...`);
+      const deadline = Date.now() + 240000;
+      const readyDetectedTimes = new Map();
+
+      while (Date.now() < deadline) {
+        const t0 = Date.now();
+        const mRes = await request(jar, `/uploads/sessions/${sessionId}`);
+        manifestLatencies.push(Date.now() - t0);
+
+        if (mRes.data && mRes.data.files) {
+          latestManifest = mRes.data;
+          const files = latestManifest.files;
+
+          for (const f of files) {
+            if (f.thumb_status === 'ready' && !readyDetectedTimes.has(f.client_file_id)) {
+              readyDetectedTimes.set(f.client_file_id, Date.now());
+            }
+          }
+
+          const terminalFiles = files.filter(
+            (f) => f.thumb_status === 'ready' || f.thumb_status === 'failed'
+          );
+
+          if (terminalFiles.length >= 36) {
+            terminalDuration = Date.now() - runStart;
+            failedCount = files.filter((f) => f.thumb_status === 'failed').length;
+            for (const f of files) {
+              if (f.thumb_status === 'ready') {
+                const storedTime = putFinishTimes.get(f.client_file_id) || runStart;
+                const readyTime = readyDetectedTimes.get(f.client_file_id) || Date.now();
+                storedToReadyTimes.push(Math.max(0, readyTime - storedTime));
+              }
+            }
+            console.log(`[${runName}] All 36 thumbnails reached terminal status in ${terminalDuration} ms.`);
+            break;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+    }
+
+    pollingActive = false;
+    await pollLoop.catch(() => {});
+
+    return {
+      runName,
+      concurrency,
+      timeToAllStored,
+      putLatencies,
+      p50Put: percentile(putLatencies, 50),
+      p95Put: percentile(putLatencies, 95),
+      maxPut: Math.max(...putLatencies),
+      maxManifest: manifestLatencies.length ? Math.max(...manifestLatencies) : 0,
+      storedToReadyTimes,
+      p50StoredToReady: storedToReadyTimes.length ? percentile(storedToReadyTimes, 50) : null,
+      maxStoredToReady: storedToReadyTimes.length ? Math.max(...storedToReadyTimes) : null,
+      failedCount,
+      terminalDuration,
+    };
+  }
+
+  // Part b & c: Run 1 (Worker Running, Concurrency 2)
+  const worker1 = startQueueWorker();
+  await new Promise((r) => setTimeout(r, 2000));
+
+  const run1Results = await executeUploadRun('Run 1 (Worker Running, Concurrency 2)', 2, true);
+  stopProcessByPid(worker1.pid);
+
+  // Part d: Run 2 (Worker Stopped, Concurrency 2)
+  console.log('\nEnsuring queue worker is stopped for Run 2...');
+  const run2Results = await executeUploadRun('Run 2 (Worker Stopped, Concurrency 2)', 2, false);
+
+  // Part f: Concurrency 1 Comparison (Worker Running)
+  const worker2 = startQueueWorker();
+  await new Promise((r) => setTimeout(r, 2000));
+  const runConc1Results = await executeUploadRun('Run 1 repeated (Worker Running, Concurrency 1)', 1, false);
+  stopProcessByPid(worker2.pid);
+
+  console.log('\n================================================================');
+  console.log('=== REAL-FIXTURE BENCHMARK RESULTS SUMMARY                   ===');
+  console.log('================================================================');
+
+  console.log('\nMetric                           | Run 1 (Worker ON, c=2) | Run 2 (Worker OFF, c=2) | Concurrency 1 (Worker ON, c=1)');
+  console.log('---------------------------------|------------------------|-------------------------|------------------------------');
+  console.log(`Time-to-all-stored (ms)          | ${String(run1Results.timeToAllStored).padStart(22)} | ${String(run2Results.timeToAllStored).padStart(23)} | ${String(runConc1Results.timeToAllStored).padStart(30)}`);
+  console.log(`PUT Latency p50 (ms)             | ${String(run1Results.p50Put).padStart(22)} | ${String(run2Results.p50Put).padStart(23)} | ${String(runConc1Results.p50Put).padStart(30)}`);
+  console.log(`PUT Latency p95 (ms)             | ${String(run1Results.p95Put).padStart(22)} | ${String(run2Results.p95Put).padStart(23)} | ${String(runConc1Results.p95Put).padStart(30)}`);
+  console.log(`PUT Latency Max (ms)             | ${String(run1Results.maxPut).padStart(22)} | ${String(run2Results.maxPut).padStart(23)} | ${String(runConc1Results.maxPut).padStart(30)}`);
+  console.log(`Max Manifest Latency (ms)        | ${String(run1Results.maxManifest).padStart(22)} | ${String(run2Results.maxManifest).padStart(23)} | ${String(runConc1Results.maxManifest).padStart(30)}`);
+  console.log(`Failed Thumbnail Count           | ${String(run1Results.failedCount).padStart(22)} | ${'N/A (unprocessed)'.padStart(23)} | ${'N/A'.padStart(30)}`);
+  console.log(`Terminal Duration (ms)           | ${String(run1Results.terminalDuration).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
+  console.log(`Stored-to-Ready p50 (ms)         | ${String(run1Results.p50StoredToReady).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
+  console.log(`Stored-to-Ready Max (ms)         | ${String(run1Results.maxStoredToReady).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
+
+  record(
+    'Scenario 14: Real-fixture 36-file measurement',
+    run1Results.putLatencies.length === 36 && run2Results.putLatencies.length === 36,
+    `Completed Run 1 (c=2, worker on), Run 2 (c=2, worker off), and Concurrency 1 comparison.`
+  );
 }
 
 run().catch((err) => {
