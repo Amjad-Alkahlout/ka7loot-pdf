@@ -9,3 +9,5 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('app:cleanup-expired')->everyFifteenMinutes();
+Schedule::command('app:cleanup-uploads')->everyFifteenMinutes()->onOneServer();
+
