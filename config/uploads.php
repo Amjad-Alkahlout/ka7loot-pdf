@@ -25,6 +25,18 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Upload Thumbnail Configuration
+    |--------------------------------------------------------------------------
+    */
+    'thumbnails' => [
+        'enabled_profiles' => ['heic_to_pdf'],
+        'max_px' => (int) env('UPLOADS_THUMB_MAX_PX', 200),
+        'queue' => env('UPLOADS_THUMB_QUEUE', 'thumbnails'),
+        'pending_note_seconds' => (int) env('UPLOADS_THUMB_PENDING_NOTE_SECONDS', 10),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Per-Tool Upload Profiles
     |--------------------------------------------------------------------------
     |
