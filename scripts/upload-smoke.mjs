@@ -785,22 +785,26 @@ function percentile(arr, p) {
   return Math.round((sorted[lower] * (1 - weight) + sorted[upper] * weight) * 100) / 100;
 }
 
-function startQueueWorker() {
-  const child = spawn(
-    'php',
-    ['artisan', 'queue:listen', '--queue=default,thumbnails', '--tries=1', '--timeout=0'],
-    {
-      env: {
-        ...process.env,
-        DB_DATABASE: 'pdf_upload_scratch',
-      },
-      stdio: 'ignore',
-      detached: false,
-    }
-  );
-  console.log(`\n>>> [Worker] Started queue worker PID: ${child.pid}`);
+function startQueueWorker(customCmd = null) {
+  const workerCmd =
+    customCmd ||
+    process.env.UPLOAD_SMOKE_WORKER_CMD ||
+    'php artisan queue:listen --queue=default,thumbnails --tries=1 --timeout=0';
+  const parts = workerCmd.trim().split(/\s+/);
+  const cmd = parts[0];
+  const args = parts.slice(1);
+  const child = spawn(cmd, args, {
+    env: {
+      ...process.env,
+      DB_DATABASE: 'pdf_upload_scratch',
+    },
+    stdio: 'ignore',
+    detached: false,
+  });
+  console.log(`\n>>> [Worker] Started queue worker (${workerCmd}) PID: ${child.pid}`);
   return child;
 }
+
 
 function stopProcessByPid(pid) {
   if (!pid) return;
@@ -956,8 +960,9 @@ async function runRealFixtureBenchmark() {
 
     if (waitForThumbnails) {
       console.log(`[${runName}] Waiting for all 36 thumbnails to reach terminal status (ready/failed)...`);
-      const deadline = Date.now() + 240000;
+      const deadline = Date.now() + 360000;
       const readyDetectedTimes = new Map();
+      let lastReport = 0;
 
       while (Date.now() < deadline) {
         const t0 = Date.now();
@@ -977,6 +982,11 @@ async function runRealFixtureBenchmark() {
           const terminalFiles = files.filter(
             (f) => f.thumb_status === 'ready' || f.thumb_status === 'failed'
           );
+
+          if (Date.now() - lastReport >= 15000) {
+            console.log(`[${runName}] Progress: ${terminalFiles.length}/36 thumbnails terminal.`);
+            lastReport = Date.now();
+          }
 
           if (terminalFiles.length >= 36) {
             terminalDuration = Date.now() - runStart;
@@ -1016,45 +1026,82 @@ async function runRealFixtureBenchmark() {
     };
   }
 
-  // Part b & c: Run 1 (Worker Running, Concurrency 2)
-  const worker1 = startQueueWorker();
+  // Dev server serialization check
+  console.log('\n================================================================');
+  console.log('=== DEV SERVER SERIALIZATION CHECK                            ===');
+  console.log('================================================================');
+  const jarDev = new CookieJar();
+  await initSession(jarDev);
+
+  console.log('Dispatching simultaneous requests to php artisan serve: req1 (slow, 2s sleep) and req2 (fast)...');
+  const tDevStart = Date.now();
+  let tReq1End = null;
+  let tReq2End = null;
+
+  const req1Promise = (async () => {
+    const t0 = Date.now();
+    const res = await request(jarDev, '/uploads/sessions/dev-slow-test');
+    tReq1End = Date.now();
+    return { name: 'req1 (slow)', duration: tReq1End - t0, res };
+  })();
+
+  await new Promise((r) => setTimeout(r, 50));
+
+  const req2Promise = (async () => {
+    const t0 = Date.now();
+    const res = await request(jarDev, '/uploads/sessions/dev-fast-test');
+    tReq2End = Date.now();
+    return { name: 'req2 (fast)', duration: tReq2End - t0, res };
+  })();
+
+  const [r1, r2] = await Promise.all([req1Promise, req2Promise]);
+  const isSerialized = r2.duration > 1000;
+  console.log(`Request 1 (slow) finished in ${r1.duration} ms (at T+${tReq1End - tDevStart} ms)`);
+  console.log(`Request 2 (fast) finished in ${r2.duration} ms (at T+${tReq2End - tDevStart} ms)`);
+  console.log(`>>> DEV SERVER SERIALIZATION RESULT: ${isSerialized ? 'SERIALIZED (req2 was delayed behind req1)' : 'CONCURRENT (req2 completed without delay)'}`);
+
+  // Mode A: queue:listen
+  console.log('\n================================================================');
+  console.log('=== BENCHMARK MODE A: queue:listen                           ===');
+  console.log('================================================================');
+  const listenCmd = 'php artisan queue:listen --queue=default,thumbnails --tries=1 --timeout=0';
+  const workerListen = startQueueWorker(listenCmd);
   await new Promise((r) => setTimeout(r, 2000));
+  const listenResults = await executeUploadRun('Mode A: queue:listen (c=2)', 2, true);
+  stopProcessByPid(workerListen.pid);
 
-  const run1Results = await executeUploadRun('Run 1 (Worker Running, Concurrency 2)', 2, true);
-  stopProcessByPid(worker1.pid);
-
-  // Part d: Run 2 (Worker Stopped, Concurrency 2)
-  console.log('\nEnsuring queue worker is stopped for Run 2...');
-  const run2Results = await executeUploadRun('Run 2 (Worker Stopped, Concurrency 2)', 2, false);
-
-  // Part f: Concurrency 1 Comparison (Worker Running)
-  const worker2 = startQueueWorker();
+  // Mode B: queue:work
+  console.log('\n================================================================');
+  console.log('=== BENCHMARK MODE B: queue:work                             ===');
+  console.log('================================================================');
+  const workCmd = 'php artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600';
+  const workerWork = startQueueWorker(workCmd);
   await new Promise((r) => setTimeout(r, 2000));
-  const runConc1Results = await executeUploadRun('Run 1 repeated (Worker Running, Concurrency 1)', 1, false);
-  stopProcessByPid(worker2.pid);
+  const workResults = await executeUploadRun('Mode B: queue:work (c=2)', 2, true);
+  stopProcessByPid(workerWork.pid);
 
   console.log('\n================================================================');
-  console.log('=== REAL-FIXTURE BENCHMARK RESULTS SUMMARY                   ===');
+  console.log('=== WORKER-MODE A/B BENCHMARK RESULTS SUMMARY                ===');
   console.log('================================================================');
 
-  console.log('\nMetric                           | Run 1 (Worker ON, c=2) | Run 2 (Worker OFF, c=2) | Concurrency 1 (Worker ON, c=1)');
-  console.log('---------------------------------|------------------------|-------------------------|------------------------------');
-  console.log(`Time-to-all-stored (ms)          | ${String(run1Results.timeToAllStored).padStart(22)} | ${String(run2Results.timeToAllStored).padStart(23)} | ${String(runConc1Results.timeToAllStored).padStart(30)}`);
-  console.log(`PUT Latency p50 (ms)             | ${String(run1Results.p50Put).padStart(22)} | ${String(run2Results.p50Put).padStart(23)} | ${String(runConc1Results.p50Put).padStart(30)}`);
-  console.log(`PUT Latency p95 (ms)             | ${String(run1Results.p95Put).padStart(22)} | ${String(run2Results.p95Put).padStart(23)} | ${String(runConc1Results.p95Put).padStart(30)}`);
-  console.log(`PUT Latency Max (ms)             | ${String(run1Results.maxPut).padStart(22)} | ${String(run2Results.maxPut).padStart(23)} | ${String(runConc1Results.maxPut).padStart(30)}`);
-  console.log(`Max Manifest Latency (ms)        | ${String(run1Results.maxManifest).padStart(22)} | ${String(run2Results.maxManifest).padStart(23)} | ${String(runConc1Results.maxManifest).padStart(30)}`);
-  console.log(`Failed Thumbnail Count           | ${String(run1Results.failedCount).padStart(22)} | ${'N/A (unprocessed)'.padStart(23)} | ${'N/A'.padStart(30)}`);
-  console.log(`Terminal Duration (ms)           | ${String(run1Results.terminalDuration).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
-  console.log(`Stored-to-Ready p50 (ms)         | ${String(run1Results.p50StoredToReady).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
-  console.log(`Stored-to-Ready Max (ms)         | ${String(run1Results.maxStoredToReady).padStart(22)} | ${'N/A'.padStart(23)} | ${'N/A'.padStart(30)}`);
+  console.log('\nMetric                               | queue:listen (Mode A)  | queue:work (Mode B)   ');
+  console.log('-------------------------------------|------------------------|-----------------------');
+  console.log(`Terminal Duration (ms)               | ${String(listenResults.terminalDuration).padStart(22)} | ${String(workResults.terminalDuration).padStart(21)}`);
+  console.log(`Stored-to-Ready Median (p50) (ms)    | ${String(listenResults.p50StoredToReady).padStart(22)} | ${String(workResults.p50StoredToReady).padStart(21)}`);
+  console.log(`Stored-to-Ready Max (ms)             | ${String(listenResults.maxStoredToReady).padStart(22)} | ${String(workResults.maxStoredToReady).padStart(21)}`);
+  console.log(`Time-to-all-stored (ms)              | ${String(listenResults.timeToAllStored).padStart(22)} | ${String(workResults.timeToAllStored).padStart(21)}`);
+  console.log(`PUT Latency p50 (ms)                 | ${String(listenResults.p50Put).padStart(22)} | ${String(workResults.p50Put).padStart(21)}`);
+  console.log(`PUT Latency p95 (ms)                 | ${String(listenResults.p95Put).padStart(22)} | ${String(workResults.p95Put).padStart(21)}`);
+  console.log(`Max Manifest Latency (ms)            | ${String(listenResults.maxManifest).padStart(22)} | ${String(workResults.maxManifest).padStart(21)}`);
+  console.log(`Failed Thumbnail Count               | ${String(listenResults.failedCount).padStart(22)} | ${String(workResults.failedCount).padStart(21)}`);
 
   record(
-    'Scenario 14: Real-fixture 36-file measurement',
-    run1Results.putLatencies.length === 36 && run2Results.putLatencies.length === 36,
-    `Completed Run 1 (c=2, worker on), Run 2 (c=2, worker off), and Concurrency 1 comparison.`
+    'Scenario 14: Worker-mode A/B and dev-server serialization',
+    listenResults.putLatencies.length === 36 && workResults.putLatencies.length === 36,
+    `Tested queue:listen vs queue:work. Dev-server serialized: ${isSerialized}`
   );
 }
+
 
 run().catch((err) => {
   console.error('Fatal error during smoke test:', err);
