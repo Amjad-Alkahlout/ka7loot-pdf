@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { getRealHeicFiles, cleanupTempFiles } from './helpers/fixtures.js';
 import { createRequestRecorder, assertClean } from './helpers/request-recorder.js';
+import { calculateUploadMetrics } from './helpers/metrics.js';
 
 test.describe('R3: Slow Uplink', () => {
   test.afterEach(() => {
@@ -21,6 +22,7 @@ test.describe('R3: Slow Uplink', () => {
       latency: 20,
     });
 
+    const startTime = Date.now();
     await page.goto('/dev/upload-harness?tool=heic_to_pdf&concurrency=2');
 
     const fileInput = page.locator('[data-testid="file-input"]');
@@ -28,6 +30,7 @@ test.describe('R3: Slow Uplink', () => {
 
     // Wait for all 6 files to reach stored state
     await expect(page.locator('[data-testid="stored-count"]')).toHaveText('6', { timeout: 120000 });
+    const durationMs = Date.now() - startTime;
 
     // Assert: 0 dropped files, 0 retries, 0 UI errors
     expect(recorder.retryCount()).toBe(0);
@@ -39,5 +42,15 @@ test.describe('R3: Slow Uplink', () => {
     expect(stats.awaitTimeouts).toBe(0);
     expect(stats.stallReconciles).toBe(0);
     expect(stats.aborts).toBe(0);
+
+    const metrics = calculateUploadMetrics(files, durationMs, {
+      ...stats,
+      retries: recorder.retryCount(),
+      reconciles: recorder.reconcileCount(),
+      putAttempts: recorder.putCount(),
+      stored: 6,
+      thumbs: 6,
+    }, 'R3');
+    console.log(metrics.statsLine);
   });
 });

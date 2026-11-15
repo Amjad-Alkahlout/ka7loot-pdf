@@ -1,2 +1,3 @@
 import './upload-queue.test.js';
 import './upload-queue-simulation.test.js';
+import './metrics-helper.test.js';
