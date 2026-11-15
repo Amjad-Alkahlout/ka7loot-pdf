@@ -65,7 +65,6 @@ class UploadFile extends Model
         $this->attributes['thumb_status'] = $value;
     }
 
-
     protected $casts = [
         'declared_size' => 'integer',
         'stored_size' => 'integer',

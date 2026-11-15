@@ -147,7 +147,6 @@ class CleanupUploadsCommand extends Command
                         $isOrphan = ! UploadFile::where('storage_path', $diskFile)->exists();
                     }
 
-
                     if ($isOrphan) {
                         $orphanDiskFilesCount++;
                         if (! $isDryRun) {

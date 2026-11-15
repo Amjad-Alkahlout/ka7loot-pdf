@@ -2,6 +2,4 @@
 
 namespace App\Jobs;
 
-class GenerateUploadPreviewJob extends GenerateUploadThumbnailJob
-{
-}
+class GenerateUploadPreviewJob extends GenerateUploadThumbnailJob {}

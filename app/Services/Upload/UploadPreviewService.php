@@ -2,6 +2,4 @@
 
 namespace App\Services\Upload;
 
-class UploadPreviewService extends UploadThumbnailService
-{
-}
+class UploadPreviewService extends UploadThumbnailService {}

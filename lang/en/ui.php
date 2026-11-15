@@ -231,4 +231,3 @@ return [
     'session_error_title' => 'Session Error',
     'session_error_desc' => 'Failed to initialize upload session. Please check your connection and retry.',
 ];
-
