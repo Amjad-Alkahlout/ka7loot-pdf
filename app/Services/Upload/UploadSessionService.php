@@ -24,10 +24,18 @@ class UploadSessionService
             ];
         }
 
-        $sessionId = (string) $request->session()->getId();
-        if ($sessionId === '') {
-            $request->session()->start();
+        $sessionId = '';
+        if ($request->hasSession()) {
             $sessionId = (string) $request->session()->getId();
+            if ($sessionId === '') {
+                $request->session()->start();
+                $sessionId = (string) $request->session()->getId();
+            }
+        } elseif (session()->isStarted()) {
+            $sessionId = (string) session()->getId();
+        } else {
+            session()->start();
+            $sessionId = (string) session()->getId();
         }
 
         return [
@@ -43,14 +51,14 @@ class UploadSessionService
      *
      * @throws InvalidArgumentException
      */
-    public function createSession(string $tool, array $owner, ?int $declaredCount = null, ?int $declaredBytes = null): UploadSession
+    public function createSession(string $tool, array $owner, ?int $declaredCount = null, ?int $declaredBytes = null, ?int $maxFilesOverride = null): UploadSession
     {
         $profile = config("uploads.profiles.{$tool}");
         if (! is_array($profile)) {
             throw new InvalidArgumentException("Unknown or unsupported upload tool profile: [{$tool}].");
         }
 
-        $maxFiles = (int) ($profile['max_files'] ?? 50);
+        $maxFiles = $maxFilesOverride !== null ? $maxFilesOverride : (int) ($profile['max_files'] ?? 50);
         $maxTotalBytes = (int) ($profile['max_total_bytes'] ?? 104857600);
         $maxFileBytes = (int) ($profile['max_file_bytes'] ?? 26214400);
 
@@ -122,6 +130,27 @@ class UploadSessionService
 
         if ($affected === 0) {
             throw new RuntimeException('Upload session cannot be claimed for processing: invalid status or expired.');
+        }
+
+        $session->refresh();
+
+        return true;
+    }
+
+    /**
+     * Atomically transition session from consuming back to open.
+     */
+    public function releaseClaim(UploadSession $session): bool
+    {
+        $affected = UploadSession::where('id', $session->id)
+            ->where('status', UploadSession::STATUS_CONSUMING)
+            ->update([
+                'status' => UploadSession::STATUS_OPEN,
+                'updated_at' => now(),
+            ]);
+
+        if ($affected === 0) {
+            return false;
         }
 
         $session->refresh();

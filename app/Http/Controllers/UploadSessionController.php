@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Jobs\GenerateUploadThumbnailJob;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
+use App\Services\File\DailyFileQuotaService;
 use App\Services\Upload\UploadContentValidator;
 use App\Services\Upload\UploadSessionService;
 use Illuminate\Http\JsonResponse;
@@ -47,8 +48,28 @@ class UploadSessionController extends Controller
 
         $owner = $this->sessionService->resolveOwner($request);
 
+        $dailyQuotaTools = config('uploads.daily_quota_tools', ['heic_to_pdf', 'jpg_to_pdf', 'merge_pdf', 'compress_pdf']);
+        $maxFilesOverride = null;
+
+        if (in_array($tool, $dailyQuotaTools, true)) {
+            $quotaService = app(DailyFileQuotaService::class);
+            $quotaSummary = $quotaService->summary();
+            $remaining = (int) $quotaSummary['remaining'];
+
+            if ($fileCount !== null && $fileCount > $remaining) {
+                return response()->json([
+                    'error_code' => 'daily_quota_exceeded',
+                    'message' => "Requested file count ({$fileCount}) exceeds daily quota remaining ({$remaining}).",
+                    'remaining' => $remaining,
+                ], 422);
+            }
+
+            $profileMax = (int) ($profile['max_files'] ?? 50);
+            $maxFilesOverride = min($profileMax, $remaining);
+        }
+
         try {
-            $session = $this->sessionService->createSession($tool, $owner, $fileCount, $totalBytes);
+            $session = $this->sessionService->createSession($tool, $owner, $fileCount, $totalBytes, $maxFilesOverride);
         } catch (InvalidArgumentException $e) {
             return response()->json([
                 'error_code' => 'profile_limit_exceeded',
