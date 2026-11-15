@@ -126,7 +126,8 @@ export async function assertClean(page, sessionId, options = {}) {
 
   // Assert exact count of stored files when expectedStored is provided
   if (expectedStored !== null) {
-    const storedFiles = (data.files || []).filter((f) => f.status === 'stored');
+    const validStatuses = options.allowConsumed ? ['stored', 'consumed'] : ['stored'];
+    const storedFiles = (data.files || []).filter((f) => validStatuses.includes(f.status));
     expect(storedFiles.length, `Expected exactly ${expectedStored} stored files in session ${sessionId}, found ${storedFiles.length}`).toBe(expectedStored);
   }
 

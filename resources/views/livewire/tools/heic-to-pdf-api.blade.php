@@ -147,8 +147,8 @@
                 <div x-sortable="reorderFiles"
                      data-sortable-handle=".drag-handle"
                      class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                    <template x-for="(item, index) in items" :key="item.clientFileId">
-                        <div :data-id="item.clientFileId"
+                    <template x-for="(item, index) in items" :key="item.id">
+                        <div :data-id="item.id"
                              class="group relative flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs hover:border-indigo-300 hover:shadow-md transition">
                             
                             <!-- Card Header: Index, Drag Handle, Remove -->
@@ -167,7 +167,7 @@
                                 </div>
 
                                 <button type="button"
-                                        @click="remove(item.clientFileId)"
+                                        @click="remove(item.id)"
                                         aria-label="{{ __('ui.remove') }}"
                                         title="{{ __('ui.remove') }}"
                                         class="text-slate-400 hover:text-rose-600 p-1 rounded-md hover:bg-rose-50 transition cursor-pointer">
@@ -181,11 +181,11 @@
                             <div class="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-slate-100 border border-slate-200/60 flex items-center justify-center p-1.5">
                                 <template x-if="item.thumbUrl">
                                     <button type="button"
-                                            @click="openPreview(item.thumbUrl, item.originalName, item.formattedSize)"
+                                            @click="openPreview(item.thumbUrl, item.name, item.size >= 1048576 ? (item.size/1048576).toFixed(1) + ' MB' : (item.size/1024).toFixed(1) + ' KB')"
                                             class="relative h-full w-full overflow-hidden rounded-lg group focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer block"
                                             title="{{ __('ui.click_to_preview') }}">
                                         <img :src="item.thumbUrl"
-                                             :alt="item.originalName"
+                                             :alt="item.name"
                                              class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-105" />
                                     </button>
                                 </template>
@@ -212,8 +212,8 @@
                             <div class="pt-2.5 space-y-1.5">
                                 <div class="min-w-0">
                                     <h4 class="truncate font-semibold text-slate-800 text-xs sm:text-sm"
-                                        :title="item.originalName"
-                                        x-text="item.originalName"></h4>
+                                        :title="item.name"
+                                        x-text="item.name"></h4>
                                     
                                     <!-- Progress / State indicator -->
                                     <div class="mt-1">
@@ -243,7 +243,7 @@
                                                 <div class="text-[11px] text-rose-600 font-medium"
                                                      x-text="getErrorMessage(item.errorCode)"></div>
                                                 <button type="button"
-                                                        @click="retry(item.clientFileId)"
+                                                        @click="retry(item.id)"
                                                         class="text-xs font-bold text-indigo-600 hover:text-indigo-800 hover:underline">
                                                     {{ __('ui.retry') }}
                                                 </button>
@@ -255,7 +255,7 @@
                                 <!-- Accessible Reorder Controls -->
                                 <div class="flex items-center justify-end gap-1 pt-1 border-t border-slate-100">
                                     <button type="button"
-                                            @click="move(item.clientFileId, 'up')"
+                                            @click="move(item.id, 'up')"
                                             :disabled="index === 0"
                                             aria-label="{{ __('ui.move_up') }}"
                                             title="{{ __('ui.move_up') }}"
@@ -266,7 +266,7 @@
                                     </button>
 
                                     <button type="button"
-                                            @click="move(item.clientFileId, 'down')"
+                                            @click="move(item.id, 'down')"
                                             :disabled="index === items.length - 1"
                                             aria-label="{{ __('ui.move_down') }}"
                                             title="{{ __('ui.move_down') }}"

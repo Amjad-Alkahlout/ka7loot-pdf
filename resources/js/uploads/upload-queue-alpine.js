@@ -52,21 +52,24 @@ export function registerApiUploader(Alpine) {
         });
       } catch (e) {}
 
-      // Coalesce progress events with RAF; flush state changes immediately
-      this.queue.on('state_change', (snapshot) => {
-        if (this.rafId) {
-          cancelAnimationFrame(this.rafId);
-          this.rafId = null;
-        }
-        this.applySnapshot(snapshot);
-      });
-
-      this.queue.on('progress', (snapshot) => {
-        if (!this.rafId) {
-          this.rafId = requestAnimationFrame(() => {
-            this.applySnapshot(snapshot);
+      // Subscribe to UploadQueue state changes
+      this.unsubscribe = this.queue.subscribe((snapshot) => {
+        if (!snapshot) return;
+        const phaseChanged = !this.aggregate || snapshot.aggregate?.phase !== this.aggregate.phase;
+        const countChanged = !this.items || snapshot.items?.length !== this.items.length;
+        if (phaseChanged || countChanged) {
+          if (this.rafId) {
+            cancelAnimationFrame(this.rafId);
             this.rafId = null;
-          });
+          }
+          this.applySnapshot(snapshot);
+        } else {
+          if (!this.rafId) {
+            this.rafId = requestAnimationFrame(() => {
+              this.applySnapshot(snapshot);
+              this.rafId = null;
+            });
+          }
         }
       });
 
@@ -100,8 +103,10 @@ export function registerApiUploader(Alpine) {
 
     applySnapshot(snapshot) {
       if (!snapshot) return;
-      this.items = snapshot.items || [];
-      this.aggregate = snapshot.aggregate || this.aggregate;
+      this.items = snapshot.items
+        ? snapshot.items.filter((i) => i.state !== 'cancelled').map((i) => ({ ...i }))
+        : [];
+      this.aggregate = snapshot.aggregate ? { ...snapshot.aggregate } : this.aggregate;
     },
 
     get isUploading() {
@@ -236,7 +241,7 @@ export function registerApiUploader(Alpine) {
       const [moved] = newItems.splice(index, 1);
       newItems.splice(newIndex, 0, moved);
 
-      const orderedIds = newItems.map((i) => i.clientFileId);
+      const orderedIds = newItems.map((i) => i.id);
       this.queue.reorder(orderedIds);
     },
 
