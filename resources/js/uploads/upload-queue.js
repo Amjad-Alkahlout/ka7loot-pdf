@@ -208,8 +208,8 @@ export class UploadQueue {
         serverId: item.serverId,
         previewStatus: item.previewStatus || item.thumbStatus,
         previewUrl: item.previewUrl || item.thumbUrl,
-        thumbStatus: item.previewStatus || item.thumbStatus,
-        thumbUrl: item.previewUrl || item.thumbUrl,
+        thumbStatus: item.thumbStatus || item.previewStatus,
+        thumbUrl: item.thumbUrl || item.previewUrl,
       })
     );
 
@@ -618,8 +618,8 @@ export class UploadQueue {
             serverId: sf.id,
             previewStatus: sf.preview_status || sf.thumb_status || null,
             previewUrl: sf.preview_url || sf.thumb_url || null,
-            thumbStatus: sf.preview_status || sf.thumb_status || null,
-            thumbUrl: sf.preview_url || sf.thumb_url || null,
+            thumbStatus: sf.thumb_status || sf.preview_status || null,
+            thumbUrl: sf.thumb_url || sf.preview_url || null,
             inFlightXhr: null,
             sendTimer: null,
             awaitTimer: null,
@@ -646,8 +646,8 @@ export class UploadQueue {
           serverId: sf.id,
           previewStatus: sf.preview_status || sf.thumb_status || null,
           previewUrl: sf.preview_url || sf.thumb_url || null,
-          thumbStatus: sf.preview_status || sf.thumb_status || null,
-          thumbUrl: sf.preview_url || sf.thumb_url || null,
+          thumbStatus: sf.thumb_status || sf.preview_status || null,
+          thumbUrl: sf.thumb_url || sf.preview_url || null,
           inFlightXhr: null,
           sendTimer: null,
           awaitTimer: null,
@@ -1320,10 +1320,10 @@ export class UploadQueue {
                 (item.previewStatus === 'pending' || item.thumbStatus === 'pending') &&
                 (sfStatus === 'ready' || sfStatus === 'failed')
               ) {
-                item.previewStatus = sfStatus;
-                item.thumbStatus = sfStatus;
-                item.previewUrl = sfUrl || null;
-                item.thumbUrl = sfUrl || null;
+                item.previewStatus = sf.preview_status || sf.thumb_status || sfStatus;
+                item.thumbStatus = sf.thumb_status || sf.preview_status || sfStatus;
+                item.previewUrl = sf.preview_url || sf.thumb_url || null;
+                item.thumbUrl = sf.thumb_url || sf.preview_url || null;
                 progressMade = true;
               }
               if (item.previewStatus === 'pending' || item.thumbStatus === 'pending') {

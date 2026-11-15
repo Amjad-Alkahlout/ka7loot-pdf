@@ -40,9 +40,15 @@ return [
     | Upload Thumbnail Configuration
     |--------------------------------------------------------------------------
     */
+    'previews' => [
+        'enabled_profiles' => ['heic_to_pdf'],
+        'queue' => env('UPLOADS_PREVIEW_QUEUE', 'thumbnails'),
+        // No-progress timeout window in seconds before client stops preview polling
+        'poll_timeout_seconds' => (int) env('UPLOADS_PREVIEW_POLL_TIMEOUT_SECONDS', 45),
+    ],
+
     'thumbnails' => [
         'enabled_profiles' => ['heic_to_pdf'],
-        'max_px' => (int) env('UPLOADS_THUMB_MAX_PX', 200),
         'queue' => env('UPLOADS_THUMB_QUEUE', 'thumbnails'),
         // No-progress timeout window in seconds before client stops thumbnail polling
         'poll_timeout_seconds' => (int) env('UPLOADS_THUMB_POLL_TIMEOUT_SECONDS', 45),

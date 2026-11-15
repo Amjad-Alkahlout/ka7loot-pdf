@@ -138,9 +138,15 @@ class CleanupUploadsCommand extends Command
                         $isOrphan = ! UploadFile::where('id', $fileId)
                             ->where('status', UploadFile::STATUS_STORED)
                             ->exists();
+                    } elseif (str_ends_with($diskFile, '.preview.jpg')) {
+                        $fileId = basename($diskFile, '.preview.jpg');
+                        $isOrphan = ! UploadFile::where('id', $fileId)
+                            ->where('status', UploadFile::STATUS_STORED)
+                            ->exists();
                     } else {
                         $isOrphan = ! UploadFile::where('storage_path', $diskFile)->exists();
                     }
+
 
                     if ($isOrphan) {
                         $orphanDiskFilesCount++;

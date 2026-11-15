@@ -77,12 +77,12 @@ class UploadSessionController extends Controller
             ], 422);
         }
 
-        $thumbnailsEnabled = in_array(
+        $previewsEnabled = in_array(
             $session->tool,
-            config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf']),
+            config('uploads.previews.enabled_profiles', config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf'])),
             true
         );
-        $thumbnailPollTimeoutSeconds = (int) config('uploads.thumbnails.poll_timeout_seconds', 45);
+        $previewPollTimeoutSeconds = (int) config('uploads.previews.poll_timeout_seconds', config('uploads.thumbnails.poll_timeout_seconds', 45));
 
         return response()->json([
             'id' => (string) $session->id,
@@ -93,8 +93,10 @@ class UploadSessionController extends Controller
                 'max_files' => (int) $session->max_files,
                 'max_total_bytes' => (int) $session->max_total_bytes,
                 'max_file_bytes' => (int) $session->max_file_bytes,
-                'thumbnails_enabled' => $thumbnailsEnabled,
-                'thumbnail_poll_timeout_seconds' => $thumbnailPollTimeoutSeconds,
+                'previews_enabled' => $previewsEnabled,
+                'preview_poll_timeout_seconds' => $previewPollTimeoutSeconds,
+                'thumbnails_enabled' => $previewsEnabled,
+                'thumbnail_poll_timeout_seconds' => $previewPollTimeoutSeconds,
             ],
         ], 201);
     }
@@ -143,8 +145,12 @@ class UploadSessionController extends Controller
                 'detected_mime' => $file->detected_mime,
                 'sha256' => $file->sha256,
                 'error_code' => $file->error_code,
-                'thumb_status' => $file->thumb_status,
-                'thumb_url' => $file->thumb_status === UploadFile::THUMB_READY
+                'preview_status' => $file->preview_status ?? $file->thumb_status,
+                'preview_url' => ($file->preview_status === UploadFile::PREVIEW_READY || $file->thumb_status === UploadFile::THUMB_READY)
+                    ? route('uploads.sessions.files.preview', ['session' => $session->id, 'clientFileId' => $file->client_file_id])
+                    : null,
+                'thumb_status' => $file->thumb_status ?? $file->preview_status,
+                'thumb_url' => ($file->preview_status === UploadFile::PREVIEW_READY || $file->thumb_status === UploadFile::THUMB_READY)
                     ? route('uploads.sessions.files.thumbnail', ['session' => $session->id, 'clientFileId' => $file->client_file_id])
                     : null,
             ])->values(),
@@ -504,17 +510,17 @@ class UploadSessionController extends Controller
         }
 
         // 5. Atomic rename and finalize record inside transaction
-        $shouldGenerateThumbnail = in_array(
+        $shouldGeneratePreview = in_array(
             $session->tool,
-            config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf']),
+            config('uploads.previews.enabled_profiles', config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf'])),
             true
         );
 
-        $initialThumbStatus = $shouldGenerateThumbnail
-            ? UploadFile::THUMB_PENDING
-            : UploadFile::THUMB_NONE;
+        $initialPreviewStatus = $shouldGeneratePreview
+            ? UploadFile::PREVIEW_PENDING
+            : UploadFile::PREVIEW_NONE;
 
-        $finalized = DB::transaction(function () use ($fileRecord, $attemptToken, $validation, $binRelativePath, $absolutePartPath, $absoluteBinPath, $initialThumbStatus) {
+        $finalized = DB::transaction(function () use ($fileRecord, $attemptToken, $validation, $binRelativePath, $absolutePartPath, $absoluteBinPath, $initialPreviewStatus) {
             /** @var UploadFile|null $lockedFile */
             $lockedFile = UploadFile::where('id', $fileRecord->id)->lockForUpdate()->first();
             if (! $lockedFile || $lockedFile->status !== UploadFile::STATUS_UPLOADING || $lockedFile->attempt_token !== $attemptToken) {
@@ -529,7 +535,7 @@ class UploadSessionController extends Controller
                 'detected_mime' => $validation['mime'],
                 'sha256' => $validation['sha256'] ?? null,
                 'storage_path' => $binRelativePath,
-                'thumb_status' => $initialThumbStatus,
+                'thumb_status' => $initialPreviewStatus,
                 'error_code' => null,
             ]);
 
@@ -545,7 +551,7 @@ class UploadSessionController extends Controller
             ], 409);
         }
 
-        if ($shouldGenerateThumbnail) {
+        if ($shouldGeneratePreview) {
             GenerateUploadThumbnailJob::dispatch($fileRecord->id)->afterCommit();
         }
 
@@ -559,6 +565,8 @@ class UploadSessionController extends Controller
             'stored_size' => (int) $fileRecord->stored_size,
             'detected_mime' => $fileRecord->detected_mime,
             'sha256' => $fileRecord->sha256,
+            'preview_status' => $fileRecord->preview_status,
+            'thumb_status' => $fileRecord->preview_status,
         ], 200);
     }
 
@@ -598,10 +606,12 @@ class UploadSessionController extends Controller
         $directory = config('uploads.directory', 'uploads').'/'.$session->id;
         $partPath = $directory.'/'.$file->id.'.part';
         $binPath = $file->storage_path ?: ($directory.'/'.$file->id.'.bin');
+        $previewPath = $directory.'/'.$file->id.'.preview.jpg';
         $thumbPath = $directory.'/'.$file->id.'.thumb.jpg';
 
         $disk->delete($partPath);
         $disk->delete($binPath);
+        $disk->delete($previewPath);
         $disk->delete($thumbPath);
 
         $file->delete();
@@ -611,7 +621,65 @@ class UploadSessionController extends Controller
     }
 
     /**
-     * Serve a generated JPEG thumbnail for an uploaded file.
+     * Serve a generated full-resolution JPEG preview for an uploaded file.
+     */
+    public function showPreview(string $sessionId, string $clientFileId, Request $request): mixed
+    {
+        $session = $this->findSessionForOwner($sessionId, $request);
+        if (! $session) {
+            return response()->json([
+                'error_code' => 'session_not_found',
+                'message' => 'Upload session was not found.',
+            ], 404);
+        }
+
+        /** @var UploadFile|null $file */
+        $file = UploadFile::where('upload_session_id', $session->id)
+            ->where(function ($q) use ($clientFileId) {
+                $q->where('client_file_id', $clientFileId)
+                    ->orWhere('id', $clientFileId);
+            })
+            ->first();
+
+        if (! $file) {
+            return response()->json([
+                'error_code' => 'file_not_found',
+                'message' => 'Uploaded file was not found.',
+            ], 404);
+        }
+
+        if ($file->preview_status !== UploadFile::PREVIEW_READY) {
+            return response()->json([
+                'error_code' => 'preview_not_ready',
+                'message' => 'Preview is not ready yet.',
+            ], 404);
+        }
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
+        $previewRelativePath = $directory.'/'.$file->id.'.preview.jpg';
+
+        if (! $disk->exists($previewRelativePath)) {
+            // Check legacy thumb.jpg fallback
+            $thumbRelativePath = $directory.'/'.$file->id.'.thumb.jpg';
+            if ($disk->exists($thumbRelativePath)) {
+                $previewRelativePath = $thumbRelativePath;
+            } else {
+                return response()->json([
+                    'error_code' => 'preview_missing',
+                    'message' => 'Preview file was not found on disk.',
+                ], 404);
+            }
+        }
+
+        return response()->file($disk->path($previewRelativePath), [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'private, max-age=3600',
+        ])->setPrivate()->setMaxAge(3600);
+    }
+
+    /**
+     * Serve a generated JPEG thumbnail for an uploaded file (backward compatibility).
      */
     public function showThumbnail(string $sessionId, string $clientFileId, Request $request): mixed
     {
@@ -638,7 +706,7 @@ class UploadSessionController extends Controller
             ], 404);
         }
 
-        if ($file->thumb_status !== UploadFile::THUMB_READY) {
+        if ($file->preview_status !== UploadFile::PREVIEW_READY && $file->thumb_status !== UploadFile::THUMB_READY) {
             return response()->json([
                 'error_code' => 'thumbnail_not_ready',
                 'message' => 'Thumbnail is not ready yet.',
@@ -647,16 +715,19 @@ class UploadSessionController extends Controller
 
         $disk = Storage::disk(config('uploads.disk', 'local'));
         $directory = config('uploads.directory', 'uploads').'/'.$session->id;
-        $thumbRelativePath = $directory.'/'.$file->id.'.thumb.jpg';
+        $previewPath = $directory.'/'.$file->id.'.preview.jpg';
+        $thumbPath = $directory.'/'.$file->id.'.thumb.jpg';
 
-        if (! $disk->exists($thumbRelativePath)) {
+        $servePath = $disk->exists($thumbPath) ? $thumbPath : $previewPath;
+
+        if (! $disk->exists($servePath)) {
             return response()->json([
                 'error_code' => 'thumbnail_missing',
                 'message' => 'Thumbnail file was not found on disk.',
             ], 404);
         }
 
-        return response()->file($disk->path($thumbRelativePath), [
+        return response()->file($disk->path($servePath), [
             'Content-Type' => 'image/jpeg',
             'Cache-Control' => 'private, max-age=3600',
         ])->setPrivate()->setMaxAge(3600);

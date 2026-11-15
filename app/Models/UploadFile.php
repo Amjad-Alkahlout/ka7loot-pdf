@@ -18,13 +18,21 @@ class UploadFile extends Model
 
     public const STATUS_CONSUMED = 'consumed';
 
-    public const THUMB_NONE = 'none';
+    public const PREVIEW_NONE = 'none';
 
-    public const THUMB_PENDING = 'pending';
+    public const PREVIEW_PENDING = 'pending';
 
-    public const THUMB_READY = 'ready';
+    public const PREVIEW_READY = 'ready';
 
-    public const THUMB_FAILED = 'failed';
+    public const PREVIEW_FAILED = 'failed';
+
+    public const THUMB_NONE = self::PREVIEW_NONE;
+
+    public const THUMB_PENDING = self::PREVIEW_PENDING;
+
+    public const THUMB_READY = self::PREVIEW_READY;
+
+    public const THUMB_FAILED = self::PREVIEW_FAILED;
 
     protected $keyType = 'string';
 
@@ -46,6 +54,17 @@ class UploadFile extends Model
         'attempt_token',
         'last_progress_at',
     ];
+
+    public function getPreviewStatusAttribute(): ?string
+    {
+        return $this->attributes['thumb_status'] ?? null;
+    }
+
+    public function setPreviewStatusAttribute(?string $value): void
+    {
+        $this->attributes['thumb_status'] = $value;
+    }
+
 
     protected $casts = [
         'declared_size' => 'integer',

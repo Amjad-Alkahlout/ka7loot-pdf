@@ -212,6 +212,10 @@ Route::prefix('uploads')
             ->middleware('throttle:upload-reads')
             ->name('uploads.sessions.show');
 
+        Route::get('/sessions/{session}/files/{clientFileId}/preview', [UploadSessionController::class, 'showPreview'])
+            ->middleware('throttle:upload-reads')
+            ->name('uploads.sessions.files.preview');
+
         Route::get('/sessions/{session}/files/{clientFileId}/thumbnail', [UploadSessionController::class, 'showThumbnail'])
             ->middleware('throttle:upload-reads')
             ->name('uploads.sessions.files.thumbnail');

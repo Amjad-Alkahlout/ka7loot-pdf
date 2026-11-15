@@ -14,12 +14,11 @@ class UploadThumbnailService
     ) {}
 
     /**
-     * Generate a thumbnail JPEG for an uploaded file using HeicConverterService and GD resize.
-     * Output is stored at {directory}/{sessionId}/{fileId}.thumb.jpg.
+     * Generate two derivatives (small 320px q75 and medium 1600px q80) from a single HEIC decode.
      *
-     * @return string Relative path on the uploads disk
+     * @return array{thumb: string, preview: string}
      */
-    public function generateThumbnail(UploadFile $file): string
+    public function generateThumbnail(UploadFile $file): array
     {
         $diskName = config('uploads.disk', 'local');
         $disk = Storage::disk($diskName);
@@ -34,45 +33,55 @@ class UploadThumbnailService
 
         $sourceAbsolutePath = $disk->path($sourceRelativePath);
         $thumbRelativePath = "{$baseDir}/{$sessionId}/{$file->id}.thumb.jpg";
+        $previewRelativePath = "{$baseDir}/{$sessionId}/{$file->id}.preview.jpg";
         $thumbAbsolutePath = $disk->path($thumbRelativePath);
+        $previewAbsolutePath = $disk->path($previewRelativePath);
 
         $tempRawRelative = "{$baseDir}/{$sessionId}/{$file->id}.".bin2hex(random_bytes(8)).'.raw.jpg';
         $tempRawAbsolute = $disk->path($tempRawRelative);
 
         try {
-            // 1. Convert HEIC to intermediate raw JPEG
-            $this->heicConverter->convertToJpeg($sourceAbsolutePath, $tempRawAbsolute, 70);
+            // 1. Single decode: Convert HEIC to high-quality master raw JPEG
+            $this->heicConverter->convertToJpeg($sourceAbsolutePath, $tempRawAbsolute, 90);
 
             if (! is_file($tempRawAbsolute) || filesize($tempRawAbsolute) === 0) {
-                throw new RuntimeException('HEIC conversion produced empty output.');
+                throw new RuntimeException('HEIC decode produced empty output.');
             }
 
-            // 2. Resize to max_px (default 200) using GD
-            $maxPx = (int) config('uploads.thumbnails.max_px', 200);
-
-            if (extension_loaded('gd') && ($srcImg = @imagecreatefromjpeg($tempRawAbsolute))) {
-                $origW = imagesx($srcImg);
-                $origH = imagesy($srcImg);
-                $scale = min($maxPx / max(1, $origW), $maxPx / max(1, $origH), 1.0);
-                $thumbW = max(1, (int) round($origW * $scale));
-                $thumbH = max(1, (int) round($origH * $scale));
-
-                $thumbImg = imagecreatetruecolor($thumbW, $thumbH);
-                imagecopyresampled($thumbImg, $srcImg, 0, 0, 0, 0, $thumbW, $thumbH, $origW, $origH);
-                imagejpeg($thumbImg, $thumbAbsolutePath, 75);
-
-                imagedestroy($srcImg);
-                imagedestroy($thumbImg);
-                @unlink($tempRawAbsolute);
-            } else {
-                @rename($tempRawAbsolute, $thumbAbsolutePath);
+            // 2. Open master JPEG with GD
+            $im = @imagecreatefromjpeg($tempRawAbsolute);
+            if (! $im) {
+                throw new RuntimeException('Failed to load decoded HEIC image for resizing.');
             }
 
-            if (! is_file($thumbAbsolutePath) || filesize($thumbAbsolutePath) === 0) {
-                throw new RuntimeException('Thumbnail resizing failed to produce output.');
-            }
+            $origW = imagesx($im);
+            $origH = imagesy($im);
+            $maxDim = max($origW, $origH);
 
-            return $thumbRelativePath;
+            // Small derivative: long edge 320 px, JPEG q75
+            $scaleSmall = $maxDim > 320 ? 320 / $maxDim : 1.0;
+            $smallW = max(1, (int) round($origW * $scaleSmall));
+            $smallH = max(1, (int) round($origH * $scaleSmall));
+            $smallIm = imagecreatetruecolor($smallW, $smallH);
+            imagecopyresampled($smallIm, $im, 0, 0, 0, 0, $smallW, $smallH, $origW, $origH);
+            imagejpeg($smallIm, $thumbAbsolutePath, 75);
+            imagedestroy($smallIm);
+
+            // Medium derivative: long edge 1600 px, JPEG q80
+            $scaleMed = $maxDim > 1600 ? 1600 / $maxDim : 1.0;
+            $medW = max(1, (int) round($origW * $scaleMed));
+            $medH = max(1, (int) round($origH * $scaleMed));
+            $medIm = imagecreatetruecolor($medW, $medH);
+            imagecopyresampled($medIm, $im, 0, 0, 0, 0, $medW, $medH, $origW, $origH);
+            imagejpeg($medIm, $previewAbsolutePath, 80);
+            imagedestroy($medIm);
+
+            imagedestroy($im);
+
+            return [
+                'thumb' => $thumbRelativePath,
+                'preview' => $previewRelativePath,
+            ];
         } finally {
             if (is_file($tempRawAbsolute)) {
                 @unlink($tempRawAbsolute);
@@ -81,8 +90,15 @@ class UploadThumbnailService
     }
 
     /**
-     * Get the relative storage path for a thumbnail.
+     * Backward-compatible alias for generateThumbnail returning the preview path.
      */
+    public function generatePreview(UploadFile $file): string
+    {
+        $res = $this->generateThumbnail($file);
+
+        return $res['preview'];
+    }
+
     public function getThumbnailRelativePath(UploadFile $file): string
     {
         $baseDir = config('uploads.directory', 'uploads');
@@ -90,18 +106,37 @@ class UploadThumbnailService
         return "{$baseDir}/{$file->upload_session_id}/{$file->id}.thumb.jpg";
     }
 
-    /**
-     * Delete thumbnail from disk if present.
-     */
-    public function deleteThumbnail(UploadFile $file): bool
+    public function getPreviewRelativePath(UploadFile $file): string
+    {
+        $baseDir = config('uploads.directory', 'uploads');
+
+        return "{$baseDir}/{$file->upload_session_id}/{$file->id}.preview.jpg";
+    }
+
+    public function deleteDerivatives(UploadFile $file): bool
     {
         $disk = Storage::disk(config('uploads.disk', 'local'));
         $thumbPath = $this->getThumbnailRelativePath($file);
+        $previewPath = $this->getPreviewRelativePath($file);
 
+        $deleted = false;
         if ($disk->exists($thumbPath)) {
-            return $disk->delete($thumbPath);
+            $deleted = $disk->delete($thumbPath) || $deleted;
+        }
+        if ($disk->exists($previewPath)) {
+            $deleted = $disk->delete($previewPath) || $deleted;
         }
 
-        return false;
+        return $deleted;
+    }
+
+    public function deleteThumbnail(UploadFile $file): bool
+    {
+        return $this->deleteDerivatives($file);
+    }
+
+    public function deletePreview(UploadFile $file): bool
+    {
+        return $this->deleteDerivatives($file);
     }
 }

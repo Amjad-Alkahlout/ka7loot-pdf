@@ -214,7 +214,7 @@
                                             @click="openPreview(item.previewUrl || item.thumbUrl, item.name, item.size >= 1048576 ? (item.size/1048576).toFixed(1) + ' MB' : (item.size/1024).toFixed(1) + ' KB')"
                                             class="relative h-full w-full overflow-hidden rounded-lg group focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer block"
                                             title="{{ __('ui.click_to_preview') }}">
-                                        <img :src="item.previewUrl || item.thumbUrl"
+                                        <img :src="item.thumbUrl || item.previewUrl"
                                              :alt="item.name"
                                              class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-105" />
                                     </button>

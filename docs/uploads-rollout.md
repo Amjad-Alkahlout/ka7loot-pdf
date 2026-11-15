@@ -47,14 +47,14 @@ UPLOADS_UPLOADING_STALE_SECONDS=180
 Preview/thumbnail generation (for HEIC and other image files) and file processing jobs run asynchronously via Laravel queues.
 
 ### Worker Command
-Run the queue worker with explicit flags for `default`, `thumbnails`, and `previews` queues:
+Run the queue worker with explicit flags for `default` and `thumbnails` queues:
 
 ```bash
-php artisan queue:work --queue=default,thumbnails,previews --tries=2 --max-time=3600
+php artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600
 ```
 
 ### Process Priority
-To prevent CPU-intensive image decoding and preview generation from starving web request threads:
+To prevent CPU-intensive image decoding and thumbnail/preview generation from starving web request threads:
 
 - **Linux / systemd**:
   Run the worker under `nice -n 10` or configure `Nice=10` in the systemd service file:
@@ -68,7 +68,7 @@ To prevent CPU-intensive image decoding and preview generation from starving web
   Group=www-data
   Restart=always
   Nice=10
-  ExecStart=/usr/bin/php /var/www/pdf-project/artisan queue:work --queue=default,thumbnails,previews --tries=2 --max-time=3600
+  ExecStart=/usr/bin/php /var/www/pdf-project/artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600
 
   [Install]
   WantedBy=multi-user.target
@@ -77,7 +77,7 @@ To prevent CPU-intensive image decoding and preview generation from starving web
 - **Windows**:
   Run worker processes with BelowNormal priority:
   ```powershell
-  $p = Start-Process php -ArgumentList 'artisan','queue:work','--queue=default,thumbnails,previews','--tries=2','--max-time=3600' -PassThru
+  $p = Start-Process php -ArgumentList 'artisan','queue:work','--queue=default,thumbnails','--tries=2','--max-time=3600' -PassThru
   $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
   ```
 
