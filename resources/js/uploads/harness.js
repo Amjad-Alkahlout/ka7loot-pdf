@@ -4,27 +4,38 @@ const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribut
 const urlParams = new URLSearchParams(window.location.search);
 const tool = urlParams.get('tool') || 'heic_to_pdf';
 const concurrency = parseInt(urlParams.get('concurrency') || '2', 10);
+const responseWaitMs = urlParams.get('responseWaitMs') ? parseInt(urlParams.get('responseWaitMs'), 10) : 10000;
+const sendStallMs = urlParams.get('sendStallMs') ? parseInt(urlParams.get('sendStallMs'), 10) : 5000;
+const pollTimeoutSeconds = urlParams.get('pollTimeoutSeconds')
+  ? parseInt(urlParams.get('pollTimeoutSeconds'), 10)
+  : (urlParams.get('thumbnailStallSeconds') ? parseInt(urlParams.get('thumbnailStallSeconds'), 10) : 45);
 
 const queue = new UploadQueue({
   baseUrl: `${window.location.origin}/uploads`,
   tool,
   concurrency,
+  responseWaitMs,
+  sendStallMs,
   pollIntervalMs: 2000,
-  pollTimeoutSeconds: 45,
+  pollTimeoutSeconds,
   deps: {
     getCsrf: () => csrfToken,
   },
 });
 
 window.__uploadQueue = queue;
-window.__harnessEvents = [];
+window.__events = [];
+window.__uiMessages = [];
+window.__harnessEvents = window.__events; // backwards compatibility
 
 queue.on('session_invalid', (evt) => {
-  window.__harnessEvents.push({ type: 'session_invalid', ...evt });
+  window.__events.push({ type: 'session_invalid', ...evt });
+  window.__uiMessages.push(`session_invalid: ${JSON.stringify(evt)}`);
 });
 
 queue.on('thumbnails_idle', () => {
-  window.__harnessEvents.push({ type: 'thumbnails_idle' });
+  window.__events.push({ type: 'thumbnails_idle' });
+  window.__uiMessages.push('thumbnails_idle');
 });
 
 // UI Elements
@@ -163,11 +174,20 @@ queue.subscribe((snap) => {
 
     // Update existing elements in-place without detaching
     const badge = li.querySelector('[data-testid="item-state"]');
-    badge.className = `state-badge state-${item.state}`;
-    badge.textContent = item.state + (item.phase ? ` (${item.phase})` : '');
+    const badgeText = item.state + (item.phase ? ` (${item.phase})` : '');
+    if (badge.textContent !== badgeText) {
+      badge.className = `state-badge state-${item.state}`;
+      badge.textContent = badgeText;
+      window.__uiMessages.push(`Item ${item.name} state: ${badgeText}`);
+    }
 
     const err = li.querySelector('[data-testid="item-error"]');
-    err.textContent = item.errorCode || '';
+    if (err.textContent !== (item.errorCode || '')) {
+      err.textContent = item.errorCode || '';
+      if (item.errorCode) {
+        window.__uiMessages.push(`Item ${item.name} error: ${item.errorCode}`);
+      }
+    }
 
     const cancelBtn = li.querySelector('[data-testid="btn-cancel-item"]');
     const retryBtn = li.querySelector('[data-testid="btn-retry-item"]');

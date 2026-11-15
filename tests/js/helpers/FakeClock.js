@@ -49,8 +49,13 @@ export class FakeClock {
 
   async tick(ms = 0) {
     const targetTime = this.currentTime + Math.max(0, ms);
+    let iterations = 0;
+    const maxIterations = 5000;
 
     while (true) {
+      if (++iterations > maxIterations) {
+        throw new Error(`FakeClock: exceeded ${maxIterations} iterations in tick (possible infinite timer loop)`);
+      }
       let earliest = null;
       for (const timer of this.timers.values()) {
         if (timer.dueTime <= targetTime) {

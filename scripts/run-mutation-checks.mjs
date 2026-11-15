@@ -85,7 +85,7 @@ for (const m of mutations) {
   let output = '';
   let failedTests = [];
   try {
-    output = execSync('node --test tests/js', {
+    output = execSync('node --test tests/js/upload-queue.test.js tests/js/upload-queue-simulation.test.js', {
       env: { ...process.env, UPLOAD_QUEUE_PATH: tempPath },
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],

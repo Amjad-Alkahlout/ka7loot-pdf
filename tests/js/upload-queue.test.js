@@ -216,21 +216,38 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
 
   // --- Scenario 8: 422 Permanent Rejection (Mutation 5 Guard) ---
   test('422 error code permanently rejects with NO auto-retry (mutation 5 guard)', async () => {
-    const queue = createQueue({ maxAttempts: 3 });
+    let putCount = 0;
+    const origFactory = server.createXhrFactory();
+    const queue = createQueue({
+      maxAttempts: 3,
+      deps: {
+        xhrFactory: () => {
+          const x = origFactory();
+          const origOpen = x.open.bind(x);
+          x.open = (method, url, async) => {
+            if (method === 'PUT') putCount++;
+            origOpen(method, url, async);
+          };
+          return x;
+        },
+      },
+    });
+
     server.injectedFailures.set('global', { type: 'status', status: 422, errorCode: 'unsupported_mime' });
 
     queue.add([{ name: 'bad.pdf', size: 1000 }]);
     await clock.tick(50);
 
-    const snap = queue.getSnapshot();
-    assert.equal(snap.items[0].state, 'rejected');
-    assert.equal(snap.items[0].errorCode, 'unsupported_mime');
-    assert.equal(snap.items[0].attempt, 1, 'Mutation 5 failed: 422 must not be retried');
-
-    // Advance clock to verify no background retry triggers
-    await clock.tick(10000);
-    assert.equal(queue.getSnapshot().items[0].attempt, 1);
+    assert.equal(putCount, 1);
     assert.equal(queue.getSnapshot().items[0].state, 'rejected');
+    assert.equal(queue.getSnapshot().items[0].errorCode, 'unsupported_mime');
+
+    // Advance clock 10 minutes (600,000 ms)
+    await clock.tick(600000);
+
+    assert.equal(putCount, 1, 'Mutation 5 failed: 422 response must produce exactly ONE PUT even after 10 minutes');
+    assert.equal(queue.getSnapshot().items[0].state, 'rejected', 'Mutation 5 failed: 422 response must remain in rejected state');
+    assert.equal(queue.getSnapshot().items[0].attempt, 1);
   });
 
   // --- Scenario 9: 413 File Too Large ---
