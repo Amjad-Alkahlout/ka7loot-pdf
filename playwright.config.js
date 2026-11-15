@@ -49,7 +49,7 @@ export default defineConfig({
       name: 'app-api',
       use: { ...devices['Desktop Chrome'] },
       testDir: './tests/e2e-app',
-      testMatch: /a[1-9]-.*\.spec\.js/,
+      testMatch: /[ab][1-9].*\.spec\.js/,
       testIgnore: ['**/a10-*.spec.js'],
     },
     {

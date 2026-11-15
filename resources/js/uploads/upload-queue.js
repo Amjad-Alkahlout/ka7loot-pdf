@@ -918,7 +918,6 @@ export class UploadQueue {
     xhr.open('PUT', url, true);
 
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('Content-Length', String(item.size));
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(item.name));
     xhr.setRequestHeader('X-Upload-Attempt', String(item.attempt));
 
