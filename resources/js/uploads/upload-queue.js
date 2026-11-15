@@ -796,7 +796,7 @@ export class UploadQueue {
     }
 
     xhr.onload = () => {
-      if (item.currentAttemptId !== attemptId) return;
+      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
       if (item.state === 'cancelled') {
         this.sendIdempotentDelete(item.clientFileId).catch(() => {});
         return;
@@ -903,21 +903,21 @@ export class UploadQueue {
     };
 
     xhr.onerror = () => {
-      if (item.currentAttemptId !== attemptId) return;
+      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
       this.reconcile(item, attemptId, true);
     };
 
     xhr.ontimeout = () => {
-      if (item.currentAttemptId !== attemptId) return;
+      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
       this.reconcile(item, attemptId, true);
     };
 
     xhr.onabort = () => {
-      if (item.currentAttemptId !== attemptId) return;
+      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
     };
@@ -927,7 +927,7 @@ export class UploadQueue {
   }
 
   async reconcile(item, attemptId, networkFailed = false) {
-    if (item.currentAttemptId !== attemptId && item.state !== 'uploading') return;
+    if (item.state === 'stored' || (item.currentAttemptId !== attemptId && item.state !== 'uploading')) return;
 
     this.stats.reconcileRequests++;
 

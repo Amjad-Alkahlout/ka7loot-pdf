@@ -724,4 +724,168 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
     queue.cancel(itemToCancel.id);
     assert.ok(queue.getStats().aborts >= 1, 'aborts must be >= 1');
   });
+
+  // --- Scenario 22: Post-Reconcile Stored Protection against Late XHR Events (Part 2 Claim) ---
+  test('post-reconcile stored protection against late XHR events (cases a-e)', async () => {
+    // Helper to setup a file that gets reconciled to stored while XHR is in-flight
+    async function setupReconciledStored() {
+      let capturedXhr = null;
+      const origFactory = server.createXhrFactory();
+      const q = createQueue({
+        concurrency: 1,
+        deps: {
+          xhrFactory: () => {
+            capturedXhr = origFactory();
+            return capturedXhr;
+          },
+        },
+      });
+
+      server.injectedFailures.set('global', { type: 'stall' });
+      q.add([{ name: 'test-doc.pdf', size: 1000 }]);
+      await clock.tick(10); // started upload
+
+      const item = q.items[0];
+      const initialAttemptId = item.currentAttemptId;
+      assert.equal(item.state, 'uploading');
+
+      // Mock manifest to report file as stored with serverId 'srv-initial-1'
+      const session = server.sessions.get(q.sessionId);
+      session.files.set(item.clientFileId, {
+        id: 'srv-initial-1',
+        client_file_id: item.clientFileId,
+        name: 'test-doc.pdf',
+        size: 1000,
+        status: 'stored',
+        bytes_received: 1000,
+      });
+
+      // Trigger reconcile to mark item as stored
+      await q.reconcile(item, initialAttemptId);
+      assert.equal(item.state, 'stored');
+      assert.equal(item.serverId, 'srv-initial-1');
+
+      return { q, item, capturedXhr, initialAttemptId };
+    }
+
+    // (a) late onload with status 200
+    {
+      const { q, item, capturedXhr } = await setupReconciledStored();
+      const statsBefore = { ...q.getStats() };
+
+      capturedXhr.status = 200;
+      capturedXhr.responseText = JSON.stringify({ id: 'srv-different', status: 'stored' });
+      capturedXhr.onload({ type: 'load' });
+
+      assert.equal(item.state, 'stored', '(a) item must stay stored');
+      assert.equal(item.serverId, 'srv-initial-1', '(a) serverId must not change');
+      assert.equal(q.getStats().putAttempts, statsBefore.putAttempts, '(a) putAttempts unchanged');
+      assert.equal(q.getStats().aborts, statsBefore.aborts, '(a) aborts unchanged');
+    }
+
+    // (b) late onload with status 0
+    {
+      const { q, item, capturedXhr } = await setupReconciledStored();
+      const statsBefore = { ...q.getStats() };
+
+      capturedXhr.status = 0;
+      capturedXhr.responseText = '';
+      capturedXhr.onload({ type: 'load' });
+
+      assert.equal(item.state, 'stored', '(b) item must stay stored');
+      assert.equal(item.serverId, 'srv-initial-1', '(b) serverId must not change');
+      assert.equal(q.getStats().putAttempts, statsBefore.putAttempts, '(b) putAttempts unchanged');
+      assert.equal(q.getStats().aborts, statsBefore.aborts, '(b) aborts unchanged');
+    }
+
+    // (c) late onerror
+    {
+      const { q, item, capturedXhr } = await setupReconciledStored();
+      const statsBefore = { ...q.getStats() };
+
+      capturedXhr.onerror({ type: 'error' });
+      await clock.tick(10);
+
+      assert.equal(item.state, 'stored', '(c) item must stay stored');
+      assert.equal(item.serverId, 'srv-initial-1', '(c) serverId must not change');
+      assert.equal(q.getStats().putAttempts, statsBefore.putAttempts, '(c) putAttempts unchanged');
+      assert.equal(q.getStats().aborts, statsBefore.aborts, '(c) aborts unchanged');
+    }
+
+    // (d) late onabort
+    {
+      const { q, item, capturedXhr } = await setupReconciledStored();
+      const statsBefore = { ...q.getStats() };
+
+      capturedXhr.onabort({ type: 'abort' });
+
+      assert.equal(item.state, 'stored', '(d) item must stay stored');
+      assert.equal(item.serverId, 'srv-initial-1', '(d) serverId must not change');
+      assert.equal(q.getStats().putAttempts, statsBefore.putAttempts, '(d) putAttempts unchanged');
+      assert.equal(q.getStats().aborts, statsBefore.aborts, '(d) aborts unchanged');
+    }
+
+    // (e) late 422 and late 500 from a superseded attempt
+    {
+      let capturedXhrs = [];
+      const origFactory = server.createXhrFactory();
+      const q = createQueue({
+        concurrency: 1,
+        sendStallMs: 500,
+        responseWaitMs: 500,
+        deps: {
+          xhrFactory: () => {
+            const x = origFactory();
+            capturedXhrs.push(x);
+            return x;
+          },
+        },
+      });
+
+      server.injectedFailures.set('global', { type: 'stall' });
+      q.add([{ name: 'superseded-test.pdf', size: 1000 }]);
+
+      await clock.tick(10); // Attempt 1 starts
+      assert.equal(capturedXhrs.length, 1);
+      const initialAttempt1Id = q.items[0].currentAttemptId;
+
+      // Stall triggers reconcile absent -> retry scheduled -> Attempt 2 starts
+      await clock.tick(600); // stall timeout
+      await clock.tick(1100); // backoff retry tick
+      assert.equal(capturedXhrs.length, 2);
+
+      const item = q.items[0];
+      assert.equal(item.attempt, 2);
+      assert.notEqual(item.currentAttemptId, initialAttempt1Id);
+
+      // Fire late 422 on Attempt 1's XHR
+      capturedXhrs[0].status = 422;
+      capturedXhrs[0].responseText = JSON.stringify({ error_code: 'unprocessable_entity' });
+      capturedXhrs[0].onload({ type: 'load' });
+
+      assert.notEqual(item.state, 'rejected', '(e) late 422 from superseded attempt must be ignored');
+      assert.equal(item.state, 'uploading', '(e) Attempt 2 still uploading');
+
+      // Complete Attempt 2 successfully to stored
+      server.injectedFailures.delete('global');
+      capturedXhrs[1].status = 200;
+      capturedXhrs[1].responseText = JSON.stringify({ id: 'srv-attempt-2', status: 'stored' });
+      capturedXhrs[1].onload({ type: 'load' });
+
+      assert.equal(item.state, 'stored', '(e) item is stored via Attempt 2');
+      assert.equal(item.serverId, 'srv-attempt-2');
+      const statsBefore = { ...q.getStats() };
+
+      // Fire late 500 on Attempt 1's XHR
+      capturedXhrs[0].status = 500;
+      capturedXhrs[0].responseText = JSON.stringify({ error_code: 'server_error' });
+      capturedXhrs[0].onload({ type: 'load' });
+      await clock.tick(10);
+
+      assert.equal(item.state, 'stored', '(e) late 500 from superseded attempt must not clobber stored');
+      assert.equal(item.serverId, 'srv-attempt-2');
+      assert.equal(q.getStats().putAttempts, statsBefore.putAttempts, '(e) putAttempts unchanged');
+      assert.equal(q.getStats().aborts, statsBefore.aborts, '(e) aborts unchanged');
+    }
+  });
 });
