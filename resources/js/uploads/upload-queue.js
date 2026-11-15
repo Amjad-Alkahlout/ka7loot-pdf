@@ -10,6 +10,7 @@ const DEFAULT_PROFILES = {
     maxTotalBytes: 100 * 1024 * 1024,
     maxFiles: 50,
     thumbnailsEnabled: true,
+    previewsEnabled: true,
   },
   jpg_to_pdf: {
     allowedExtensions: ['jpg', 'jpeg'],
@@ -99,6 +100,10 @@ export class UploadQueue {
     this.lastThumbProgressAt = null;
     this.queuePausedUntil = 0;
     this.csrfRefreshedForSession = false;
+    this.sessionFailed = false;
+    this.sessionError = null;
+    this.sessionRetryCount = 0;
+    this.sessionRetryTimer = null;
 
     this.stats = {
       sendStalls: 0,
@@ -110,7 +115,13 @@ export class UploadQueue {
     };
   }
 
+  get isUploading() {
+    if (this.sessionFailed) return false;
+    return this.items.some((i) => i.state === 'uploading' || i.state === 'queued');
+  }
+
   getStats() {
+
     return {
       sendStalls: this.stats.sendStalls,
       awaitTimeouts: this.stats.awaitTimeouts,
@@ -195,8 +206,10 @@ export class UploadQueue {
         attempt: item.attempt,
         errorCode: item.errorCode,
         serverId: item.serverId,
-        thumbStatus: item.thumbStatus,
-        thumbUrl: item.thumbUrl,
+        previewStatus: item.previewStatus || item.thumbStatus,
+        previewUrl: item.previewUrl || item.thumbUrl,
+        thumbStatus: item.previewStatus || item.thumbStatus,
+        thumbUrl: item.previewUrl || item.thumbUrl,
       })
     );
 
@@ -220,6 +233,8 @@ export class UploadQueue {
       phase = 'idle';
     } else if (filesStored === filesTotal) {
       phase = 'done';
+    } else if (this.sessionFailed) {
+      phase = 'error';
     } else if (hasUploading && items.some((i) => i.state === 'uploading' && i.phase === 'sending')) {
       phase = 'uploading';
     } else if (
@@ -300,6 +315,8 @@ export class UploadQueue {
           currentAttemptId: null,
           errorCode: validationError,
           serverId: null,
+          previewStatus: null,
+          previewUrl: null,
           thumbStatus: null,
           thumbUrl: null,
           inFlightXhr: null,
@@ -324,6 +341,8 @@ export class UploadQueue {
           currentAttemptId: null,
           errorCode: null,
           serverId: null,
+          previewStatus: null,
+          previewUrl: null,
           thumbStatus: null,
           thumbUrl: null,
           inFlightXhr: null,
@@ -441,6 +460,10 @@ export class UploadQueue {
   }
 
   retryFailed() {
+    if (this.sessionFailed) {
+      this.retrySession();
+      return;
+    }
     let touched = false;
     for (const item of this.items) {
       if (item.state === 'failed_retryable') {
@@ -456,6 +479,20 @@ export class UploadQueue {
       this.schedulePump();
     }
   }
+
+  retrySession() {
+    this.sessionFailed = false;
+    this.sessionRetryCount = 0;
+    this.sessionError = null;
+    this.csrfRefreshedForSession = false;
+    if (this.sessionRetryTimer) {
+      this.deps.clearTimeout(this.sessionRetryTimer);
+      this.sessionRetryTimer = null;
+    }
+    this.notify();
+    this.schedulePump();
+  }
+
 
   setOnline(online) {
     const next = Boolean(online);
@@ -579,8 +616,10 @@ export class UploadQueue {
             currentAttemptId: null,
             errorCode: sf.error_code || null,
             serverId: sf.id,
-            thumbStatus: sf.thumb_status || null,
-            thumbUrl: sf.thumb_url || null,
+            previewStatus: sf.preview_status || sf.thumb_status || null,
+            previewUrl: sf.preview_url || sf.thumb_url || null,
+            thumbStatus: sf.preview_status || sf.thumb_status || null,
+            thumbUrl: sf.preview_url || sf.thumb_url || null,
             inFlightXhr: null,
             sendTimer: null,
             awaitTimer: null,
@@ -605,8 +644,10 @@ export class UploadQueue {
           currentAttemptId: null,
           errorCode: sf.error_code || null,
           serverId: sf.id,
-          thumbStatus: sf.thumb_status || null,
-          thumbUrl: sf.thumb_url || null,
+          previewStatus: sf.preview_status || sf.thumb_status || null,
+          previewUrl: sf.preview_url || sf.thumb_url || null,
+          thumbStatus: sf.preview_status || sf.thumb_status || null,
+          thumbUrl: sf.preview_url || sf.thumb_url || null,
           inFlightXhr: null,
           sendTimer: null,
           awaitTimer: null,
@@ -654,6 +695,7 @@ export class UploadQueue {
       if (queuedItems.length === 0) return;
 
       if (!this.sessionId) {
+        if (this.sessionFailed || this.sessionRetryTimer) return;
         const created = await this.ensureSession();
         if (!created) return;
       }
@@ -672,52 +714,152 @@ export class UploadQueue {
 
   async ensureSession() {
     if (this.sessionId) return true;
+    if (this.sessionFailed || this.sessionRetryTimer || this.isDestroyed) return false;
     if (this.activeSessionPromise) return this.activeSessionPromise;
 
     this.activeSessionPromise = (async () => {
       try {
-        const csrf = this.deps.getCsrf();
+        const csrf = typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null;
         const headers = {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         };
         if (csrf) headers['X-XSRF-TOKEN'] = csrf;
 
-        const res = await this.deps.fetch(`${this.baseUrl}/sessions`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ tool: this.tool }),
-        });
+        let res;
+        try {
+          res = await this.deps.fetch(`${this.baseUrl}/sessions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ tool: this.tool }),
+          });
+        } catch (netErr) {
+          return this.handleSessionFailure({
+            status: 0,
+            errorCode: 'network_error',
+            message: netErr?.message || 'Network error during session creation',
+          });
+        }
 
         if (res.status === 419) {
-          if (!this.csrfRefreshedForSession) {
+          if (!this.csrfRefreshedForSession && typeof this.deps.refreshCsrf === 'function') {
             this.csrfRefreshedForSession = true;
-            await this.deps.refreshCsrf();
-            return this.ensureSession();
+            try {
+              await this.deps.refreshCsrf();
+              const newCsrf = typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null;
+              if (newCsrf) headers['X-XSRF-TOKEN'] = newCsrf;
+              res = await this.deps.fetch(`${this.baseUrl}/sessions`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ tool: this.tool }),
+              });
+            } catch (_) {
+              return this.enterSessionFailed({
+                status: 419,
+                errorCode: 'csrf_mismatch',
+                message: 'CSRF token refresh failed for session creation.',
+              });
+            }
+          } else {
+            return this.enterSessionFailed({
+              status: 419,
+              errorCode: 'csrf_mismatch',
+              message: 'CSRF token mismatch on session creation.',
+            });
           }
-          this.emit('session_error', new Error('CSRF token refresh failed for session creation.'));
+        }
+
+
+        if (res.status === 429) {
+          let retryAfter = 1;
+          const retryHeader = typeof res.headers?.get === 'function' ? res.headers.get('Retry-After') : res.headers?.['Retry-After'];
+          if (retryHeader) {
+            const parsed = parseInt(retryHeader, 10);
+            if (!isNaN(parsed) && parsed > 0) retryAfter = parsed;
+          }
+          this.sessionRetryTimer = this.deps.setTimeout(() => {
+            this.sessionRetryTimer = null;
+            this.pump();
+          }, retryAfter * 1000);
           return false;
         }
 
-        if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          let payload;
+          try {
+            payload = await res.json();
+          } catch (_) {}
+          return this.enterSessionFailed({
+            status: res.status,
+            errorCode: payload?.error_code || (res.status === 404 ? 'session_not_found' : 'unauthorized'),
+            message: payload?.message || `Session creation failed with HTTP ${res.status}`,
+          });
+        }
+
+        if (res.status >= 400 && res.status < 500) {
+          let payload;
+          try {
+            payload = await res.json();
+          } catch (_) {}
+          const errCode = payload?.error_code || 'invalid_request';
+          for (const item of this.items) {
+            if (item.state === 'queued') {
+              item.state = 'rejected';
+              item.errorCode = errCode;
+            }
+          }
+          this.notify();
           return false;
         }
 
-        const data = await res.json();
+        if (!res.ok || res.status >= 500) {
+          let payload;
+          try {
+            payload = await res.json();
+          } catch (_) {}
+          return this.handleSessionFailure({
+            status: res.status,
+            errorCode: payload?.error_code || 'server_error',
+            message: payload?.message || `Server error ${res.status}`,
+          });
+        }
+
+        let data;
+        try {
+          data = await res.json();
+        } catch (_) {
+          return this.handleSessionFailure({
+            status: res.status || 500,
+            errorCode: 'invalid_json',
+            message: 'Invalid JSON response from session creation',
+          });
+        }
+
         this.sessionId = data.id;
+        this.sessionFailed = false;
+        this.sessionRetryCount = 0;
+        this.sessionError = null;
+
         if (data.limits) {
           if (typeof data.limits.thumbnail_poll_timeout_seconds === 'number') {
             this.pollTimeoutSeconds = data.limits.thumbnail_poll_timeout_seconds;
           }
+          if (typeof data.limits.preview_poll_timeout_seconds === 'number') {
+            this.pollTimeoutSeconds = data.limits.preview_poll_timeout_seconds;
+          }
           if (typeof data.limits.thumbnails_enabled === 'boolean') {
             this.profile.thumbnailsEnabled = data.limits.thumbnails_enabled;
+            this.profile.previewsEnabled = data.limits.thumbnails_enabled;
+          }
+          if (typeof data.limits.previews_enabled === 'boolean') {
+            this.profile.previewsEnabled = data.limits.previews_enabled;
+            this.profile.thumbnailsEnabled = data.limits.previews_enabled;
           }
         }
 
         this.persistSessionOrder();
+        this.notify();
         return true;
-      } catch (err) {
-        return false;
       } finally {
         this.activeSessionPromise = null;
       }
@@ -725,6 +867,38 @@ export class UploadQueue {
 
     return this.activeSessionPromise;
   }
+
+  handleSessionFailure({ status, errorCode, message }) {
+    if (this.sessionRetryCount >= 3) {
+      return this.enterSessionFailed({ status, errorCode, message });
+    }
+
+    const baseDelay = 1000 * Math.pow(2, this.sessionRetryCount);
+    this.sessionRetryCount++;
+    const randomVal = typeof this.deps.random === 'function' ? this.deps.random() : Math.random();
+    const jitter = 1 + (randomVal * 0.5 - 0.25);
+    const delay = Math.max(50, Math.round(baseDelay * jitter));
+
+    this.sessionRetryTimer = this.deps.setTimeout(() => {
+      this.sessionRetryTimer = null;
+      this.pump();
+    }, delay);
+
+    return false;
+  }
+
+  enterSessionFailed({ status, errorCode, message }) {
+    this.sessionFailed = true;
+    this.sessionError = { status, errorCode, message };
+    if (this.sessionRetryTimer) {
+      this.deps.clearTimeout(this.sessionRetryTimer);
+      this.sessionRetryTimer = null;
+    }
+    this.emit('session_error', { status, errorCode, message });
+    this.notify();
+    return false;
+  }
+
 
   startUpload(item) {
     if (item.state !== 'queued' || this.isDestroyed || !this.sessionId) return;
@@ -818,8 +992,12 @@ export class UploadQueue {
         item.phase = null;
         item.bytesSent = item.size;
         item.serverId = body.id || null;
-        item.thumbStatus = body.thumb_status || (this.profile.thumbnailsEnabled ? 'pending' : null);
-        item.thumbUrl = body.thumb_url || null;
+        const pStatus = body.preview_status || body.thumb_status || ((this.profile.previewsEnabled || this.profile.thumbnailsEnabled) ? 'pending' : null);
+        const pUrl = body.preview_url || body.thumb_url || null;
+        item.previewStatus = pStatus;
+        item.previewUrl = pUrl;
+        item.thumbStatus = pStatus;
+        item.thumbUrl = pUrl;
         this.persistSessionOrder();
         this.checkAndStartThumbnails();
         this.notify();
@@ -1096,13 +1274,23 @@ export class UploadQueue {
     } catch (e) {}
   }
 
-  // --- Thumbnails Polling ---
+  // --- Thumbnails & Previews Polling ---
   checkAndStartThumbnails() {
-    if (!this.profile.thumbnailsEnabled) return;
-    const hasPending = this.items.some((i) => i.state === 'stored' && i.thumbStatus === 'pending');
+    if (!this.profile.thumbnailsEnabled && !this.profile.previewsEnabled) return;
+    const hasPending = this.items.some(
+      (i) => i.state === 'stored' && (i.previewStatus === 'pending' || i.thumbStatus === 'pending')
+    );
     if (hasPending && !this.thumbPollTimer) {
       this.startThumbnailPolling();
     }
+  }
+
+  checkAndStartPreviews() {
+    this.checkAndStartThumbnails();
+  }
+
+  startPreviewPolling() {
+    this.startThumbnailPolling();
   }
 
   startThumbnailPolling() {
@@ -1125,12 +1313,20 @@ export class UploadQueue {
           if (item.state === 'stored') {
             const sf = fileMap.get(item.clientFileId);
             if (sf) {
-              if (item.thumbStatus === 'pending' && (sf.thumb_status === 'ready' || sf.thumb_status === 'failed')) {
-                item.thumbStatus = sf.thumb_status;
-                item.thumbUrl = sf.thumb_url || null;
+              const sfStatus = sf.preview_status || sf.thumb_status;
+              const sfUrl = sf.preview_url || sf.thumb_url;
+
+              if (
+                (item.previewStatus === 'pending' || item.thumbStatus === 'pending') &&
+                (sfStatus === 'ready' || sfStatus === 'failed')
+              ) {
+                item.previewStatus = sfStatus;
+                item.thumbStatus = sfStatus;
+                item.previewUrl = sfUrl || null;
+                item.thumbUrl = sfUrl || null;
                 progressMade = true;
               }
-              if (item.thumbStatus === 'pending') {
+              if (item.previewStatus === 'pending' || item.thumbStatus === 'pending') {
                 anyPending = true;
               }
             }
@@ -1149,6 +1345,7 @@ export class UploadQueue {
       if (!anyPending || timedOut) {
         this.stopThumbnailPolling();
         this.emit('thumbnails_idle');
+        this.emit('previews_idle');
         return;
       }
 
@@ -1156,6 +1353,10 @@ export class UploadQueue {
     };
 
     this.thumbPollTimer = this.deps.setTimeout(poll, this.pollIntervalMs);
+  }
+
+  stopPreviewPolling() {
+    this.stopThumbnailPolling();
   }
 
   stopThumbnailPolling() {

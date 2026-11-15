@@ -17,6 +17,8 @@
              reason_no_files: @js(__('ui.convert_reason_no_files')),
              reason_uploading: @js(__('ui.convert_reason_uploading')),
              reason_no_stored: @js(__('ui.convert_reason_no_stored')),
+             session_error_title: @js(__('ui.session_error_title')),
+             session_error_desc: @js(__('ui.session_error_desc')),
          }
      })">
     <div class="text-center mb-8">
@@ -24,10 +26,10 @@
         <p class="mt-2 text-base text-slate-600 max-w-xl mx-auto">{{ __('tools.heic_to_pdf.desc') }}</p>
     </div>
 
-    @include('livewire.tools.workflow-stepper', ['jobStatus' => $jobStatus, 'hasUpload' => $jobStatus === 'uploaded' || $jobStatus === 'processing' || $jobStatus === 'completed'])
+    @include('livewire.tools.api-workflow-stepper', ['jobStatus' => $jobStatus])
 
     @if($jobStatus === 'processing')
-        <div wire:poll.2500ms="pollJobStatus" class="max-w-xl mx-auto rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-lg">
+        <div wire:key="step-processing" wire:poll.2500ms="pollJobStatus" class="max-w-xl mx-auto rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-lg">
             <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
                 <svg class="h-8 w-8 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/></svg>
             </div>
@@ -35,14 +37,17 @@
             <div class="mt-6 h-2 w-full overflow-hidden rounded-full bg-slate-100"><div class="h-full w-full bg-gradient-to-r from-indigo-500 to-violet-500 animate-pulse rounded-full"></div></div>
         </div>
     @elseif($jobStatus === 'completed' && $this->fileJob)
-        @include('livewire.tools.job-result', ['job' => $this->fileJob, 'processedFiles' => $this->processedFiles])
+        <div wire:key="step-completed">
+            @include('livewire.tools.job-result', ['job' => $this->fileJob, 'processedFiles' => $this->processedFiles])
+        </div>
     @elseif($jobStatus === 'failed')
-        <div class="max-w-xl mx-auto rounded-3xl border border-rose-200 bg-rose-50 p-8 text-center shadow-sm">
+        <div wire:key="step-failed" class="max-w-xl mx-auto rounded-3xl border border-rose-200 bg-rose-50 p-8 text-center shadow-sm">
             <h3 class="text-lg font-bold text-rose-900">{{ __('ui.status_failed') }}</h3>
             <p class="mt-1 text-sm text-rose-700">{{ $errorMessage }}</p>
             <button wire:click="resetWorkflow" class="mt-4 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 transition cursor-pointer">{{ __('ui.try_another') }}</button>
         </div>
     @else
+        <div wire:key="step-workspace">
         @if($errors->any())
             <div class="max-w-3xl mx-auto mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 shadow-xs">
                 <ul class="list-disc list-inside space-y-1">
@@ -57,6 +62,31 @@
             @php
                 $dailyQuota = app(\App\Services\File\DailyFileQuotaService::class)->summary();
             @endphp
+
+            <!-- Session Error Banner -->
+            <template x-if="sessionFailed">
+                <div data-testid="session-error-banner" class="rounded-2xl border border-rose-200 bg-rose-50 p-4 shadow-xs">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="flex items-start gap-3">
+                            <div class="flex-shrink-0 mt-0.5 text-rose-600">
+                                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                                </svg>
+                            </div>
+                            <div>
+                                <h4 class="text-sm font-bold text-rose-900">{{ __('ui.session_error_title') }}</h4>
+                                <p class="mt-0.5 text-xs text-rose-700" x-text="sessionErrorMessage || '{{ __('ui.session_error_desc') }}'"></p>
+                            </div>
+                        </div>
+                        <button type="button"
+                                @click="retrySession"
+                                data-testid="retry-session-btn"
+                                class="flex-shrink-0 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700 transition cursor-pointer">
+                            {{ __('ui.retry') }}
+                        </button>
+                    </div>
+                </div>
+            </template>
 
             <!-- Quota Notice -->
             <div class="rounded-2xl border border-indigo-100 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-950">
@@ -179,18 +209,18 @@
 
                             <!-- Thumbnail Container -->
                             <div class="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-slate-100 border border-slate-200/60 flex items-center justify-center p-1.5">
-                                <template x-if="item.thumbUrl">
+                                <template x-if="item.previewUrl || item.thumbUrl">
                                     <button type="button"
-                                            @click="openPreview(item.thumbUrl, item.name, item.size >= 1048576 ? (item.size/1048576).toFixed(1) + ' MB' : (item.size/1024).toFixed(1) + ' KB')"
+                                            @click="openPreview(item.previewUrl || item.thumbUrl, item.name, item.size >= 1048576 ? (item.size/1048576).toFixed(1) + ' MB' : (item.size/1024).toFixed(1) + ' KB')"
                                             class="relative h-full w-full overflow-hidden rounded-lg group focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer block"
                                             title="{{ __('ui.click_to_preview') }}">
-                                        <img :src="item.thumbUrl"
+                                        <img :src="item.previewUrl || item.thumbUrl"
                                              :alt="item.name"
                                              class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-105" />
                                     </button>
                                 </template>
 
-                                <template x-if="!item.thumbUrl && item.thumbStatus === 'pending'">
+                                <template x-if="!(item.previewUrl || item.thumbUrl) && ((item.previewStatus || item.thumbStatus) === 'pending') && !thumbnailsIdle">
                                     <div class="absolute inset-0 flex items-center justify-center bg-slate-200 animate-pulse text-slate-400">
                                         <svg class="h-8 w-8 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
@@ -198,14 +228,15 @@
                                     </div>
                                 </template>
 
-                                <template x-if="!item.thumbUrl && item.thumbStatus !== 'pending'">
-                                    <div class="absolute inset-0 flex flex-col items-center justify-center bg-slate-100 text-slate-400 p-1">
-                                        <svg class="h-8 w-8 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                <template x-if="!(item.previewUrl || item.thumbUrl) && (((item.previewStatus || item.thumbStatus) !== 'pending') || thumbnailsIdle)">
+                                    <div class="absolute inset-0 flex flex-col items-center justify-center bg-slate-100 text-slate-400 p-2 text-center">
+                                        <svg class="h-8 w-8 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                                         </svg>
-                                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 mt-0.5">HEIC</span>
+                                        <span class="text-[11px] font-medium text-slate-600 truncate max-w-full px-1 mt-1" x-text="item.name"></span>
                                     </div>
                                 </template>
+
                             </div>
 
                             <!-- Card Footer: Name, Progress / Status, Reorder Buttons -->
@@ -399,6 +430,7 @@
                          class="max-h-[70vh] w-auto max-w-full rounded-2xl object-contain shadow-md" />
                 </div>
             </div>
+        </div>
         </div>
     @endif
 </div>

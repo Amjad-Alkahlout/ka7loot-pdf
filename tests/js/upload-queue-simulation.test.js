@@ -80,6 +80,16 @@ describe('UploadQueue 200-Seed Randomized Simulation Suite', () => {
         }
       }
 
+      // Inject random session-creation failure
+      const sessionRoll = rng();
+      if (sessionRoll < 0.05) {
+        server.injectedFailures.set('create_session', { status: 500 });
+      } else if (sessionRoll < 0.10) {
+        server.injectedFailures.set('create_session', { type: 'error' });
+      } else if (sessionRoll < 0.15) {
+        server.injectedFailures.set('create_session', { status: 429, retryAfter: 1 });
+      }
+
       // Advance clock in discrete steps to simulate time passing until queue finishes
       for (let step = 0; step < 150; step++) {
         await clock.tick(500);
@@ -89,15 +99,19 @@ describe('UploadQueue 200-Seed Randomized Simulation Suite', () => {
           (i) => i.state === 'queued' || i.state === 'uploading'
         );
 
-        if (nonTerminal.length === 0) {
+        if (nonTerminal.length === 0 && !queue.sessionFailed) {
           break;
         }
 
         // Periodically clear temporary injected failure to allow retries to succeed
         if (step === 30) {
           server.injectedFailures.clear();
+          if (queue.sessionFailed) {
+            queue.retrySession();
+          }
         }
       }
+
 
       const finalSnap = queue.getSnapshot();
 

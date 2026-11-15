@@ -228,4 +228,7 @@ return [
     'convert_reason_uploading' => 'Please wait until all uploads finish.',
     'convert_reason_no_stored' => 'No valid files stored to convert.',
     'retry_failed' => 'Retry failed',
+    'session_error_title' => 'Session Error',
+    'session_error_desc' => 'Failed to initialize upload session. Please check your connection and retry.',
 ];
+

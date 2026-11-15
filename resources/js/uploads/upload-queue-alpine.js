@@ -21,10 +21,15 @@ export function registerApiUploader(Alpine) {
     isDragging: false,
     errorMessage: null,
     folderErrorMessage: null,
+    sessionFailed: false,
+    sessionErrorMessage: null,
+    thumbnailsIdle: false,
     activePreview: null,
     activeFileName: '',
     activeFileSize: '',
     rafId: null,
+    isConverting: false,
+    pollingIntervalId: null,
 
     init() {
       const baseUrl = config.baseUrl || `${window.location.origin}/uploads`;
@@ -54,7 +59,7 @@ export function registerApiUploader(Alpine) {
 
       // Subscribe to UploadQueue state changes
       this.unsubscribe = this.queue.subscribe((snapshot) => {
-        if (!snapshot) return;
+        if (!snapshot || this.isConverting) return;
         const phaseChanged = !this.aggregate || snapshot.aggregate?.phase !== this.aggregate.phase;
         const countChanged = !this.items || snapshot.items?.length !== this.items.length;
         if (phaseChanged || countChanged) {
@@ -77,6 +82,23 @@ export function registerApiUploader(Alpine) {
         this.errorMessage = this.messages.session_invalid || 'Upload session has expired. Please refresh.';
       });
 
+      this.queue.on('session_error', (err) => {
+        this.sessionFailed = true;
+        this.sessionErrorMessage =
+          this.messages.session_error_desc ||
+          err?.message ||
+          'Failed to initialize upload session. Please check your connection and retry.';
+      });
+
+      this.queue.on('thumbnails_idle', () => {
+        this.thumbnailsIdle = true;
+      });
+
+      this.queue.on('previews_idle', () => {
+        this.thumbnailsIdle = true;
+      });
+
+
       // Handle beforeunload: confirm only while uploading or finalizing
       window.addEventListener('beforeunload', (e) => {
         if (this.isUploading || this.aggregate.phase === 'finalizing') {
@@ -95,6 +117,12 @@ export function registerApiUploader(Alpine) {
         this.cancelAll();
       });
 
+      if (typeof this.$cleanup === 'function') {
+        this.$cleanup(() => {
+          this.destroy();
+        });
+      }
+
       // Resume session if stored in sessionStorage
       this.queue.resume().catch((err) => {
         console.warn('Queue resume caught', err);
@@ -102,25 +130,60 @@ export function registerApiUploader(Alpine) {
     },
 
     applySnapshot(snapshot) {
-      if (!snapshot) return;
+      if (!snapshot || this.isConverting) return;
       this.items = snapshot.items
         ? snapshot.items.filter((i) => i.state !== 'cancelled').map((i) => ({ ...i }))
         : [];
       this.aggregate = snapshot.aggregate ? { ...snapshot.aggregate } : this.aggregate;
+      if (this.queue && this.queue.sessionFailed) {
+        this.sessionFailed = true;
+      } else if (this.queue && this.queue.sessionId) {
+        this.sessionFailed = false;
+        this.sessionErrorMessage = null;
+      }
+    },
+
+    get currentStep() {
+      const wireStatus = this.$wire ? this.$wire.jobStatus : null;
+      if (wireStatus === 'completed' || wireStatus === 'failed') {
+        return 4;
+      }
+      if (this.isConverting || wireStatus === 'processing') {
+        return 3;
+      }
+      if (this.items.length > 0 && this.aggregate.filesStored === this.items.length && !this.isUploading) {
+        return 2;
+      }
+      return 1;
+    },
+
+    get stepProgressWidth() {
+      const step = this.currentStep;
+      if (step === 1) return '10%';
+      if (step === 2) return '38%';
+      if (step === 3) return '72%';
+      if (step === 4) return 'calc(100% - 3rem)';
+      return '10%';
     },
 
     get isUploading() {
+      if (this.sessionFailed) return false;
       return (
         this.aggregate.phase === 'uploading' ||
-        this.items.some((i) => i.state === 'uploading' || i.state === 'queued')
+        this.aggregate.phase === 'finalizing' ||
+        this.items.some((i) => i.state === 'uploading' || (i.state === 'queued' && !this.sessionFailed))
       );
     },
 
+
     get canConvert() {
-      return !this.isUploading && this.aggregate.filesStored > 0;
+      return !this.isUploading && !this.isConverting && this.aggregate.filesStored > 0;
     },
 
     get convertDisabledReason() {
+      if (this.isConverting) {
+        return this.messages.processing || 'Processing your document...';
+      }
       if (this.isUploading) {
         return this.messages.reason_uploading || 'Please wait until all uploads finish.';
       }
@@ -134,6 +197,9 @@ export function registerApiUploader(Alpine) {
     },
 
     get overallPhaseText() {
+      if (this.sessionFailed) {
+        return '';
+      }
       const phase = this.aggregate.phase;
       if (phase === 'finalizing') {
         return this.messages.finalizing || 'Finalizing...';
@@ -228,8 +294,19 @@ export function registerApiUploader(Alpine) {
     },
 
     retryFailed() {
+      if (this.sessionFailed) {
+        this.retrySession();
+        return;
+      }
       this.queue.retryFailed();
     },
+
+    retrySession() {
+      this.sessionFailed = false;
+      this.sessionErrorMessage = null;
+      this.queue.retrySession();
+    },
+
 
     move(id, dir) {
       const index = this.items.findIndex((item) => item.clientFileId === id || item.id === id);
@@ -250,7 +327,13 @@ export function registerApiUploader(Alpine) {
     },
 
     cancelAll() {
-      this.queue.cancelAll();
+      this.stopProcessingPoll();
+      this.isConverting = false;
+      if (this.queue) {
+        this.queue.stopPreviewPolling();
+        this.queue.stopThumbnailPolling();
+        this.queue.cancelAll();
+      }
       this.items = [];
       this.aggregate = {
         bytesSent: 0,
@@ -264,12 +347,64 @@ export function registerApiUploader(Alpine) {
     },
 
     async convert() {
-      if (!this.canConvert) return;
+      if (!this.canConvert || this.isConverting) return;
+      this.isConverting = true;
+      if (this.queue) {
+        this.queue.stopPreviewPolling();
+        this.queue.stopThumbnailPolling();
+      }
       try {
         const payload = this.queue.getCommitPayload();
         await this.$wire.commitApiUpload(payload.sessionId, payload.orderedFileIds);
+        this.startProcessingPoll();
       } catch (err) {
         console.error('Commit failed', err);
+        this.isConverting = false;
+        this.stopProcessingPoll();
+      }
+    },
+
+    startProcessingPoll() {
+      this.stopProcessingPoll();
+      this.pollingIntervalId = setInterval(async () => {
+        try {
+          if (!this.$wire) {
+            this.stopProcessingPoll();
+            return;
+          }
+          await this.$wire.pollJobStatus();
+          const status = this.$wire.jobStatus;
+          if (status === 'completed' || status === 'failed') {
+            this.stopProcessingPoll();
+            this.isConverting = false;
+          }
+        } catch (err) {
+          console.error('Polling error', err);
+        }
+      }, 2000);
+    },
+
+    stopProcessingPoll() {
+      if (this.pollingIntervalId) {
+        clearInterval(this.pollingIntervalId);
+        this.pollingIntervalId = null;
+      }
+    },
+
+    destroy() {
+      this.stopProcessingPoll();
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      if (this.unsubscribe) {
+        this.unsubscribe();
+        this.unsubscribe = null;
+      }
+      if (this.queue) {
+        this.queue.stopPreviewPolling();
+        this.queue.stopThumbnailPolling();
+        this.queue.destroy();
       }
     },
 

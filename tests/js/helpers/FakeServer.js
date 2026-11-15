@@ -52,19 +52,35 @@ export class FakeServer {
 
       if (this.injectedFailures.has('create_session')) {
         const failure = this.injectedFailures.get('create_session');
-        if (failure.status === 419) {
+        if (failure.type === 'error') {
+          throw new TypeError('Failed to fetch');
+        }
+        if (failure.type === 'invalid_json') {
           return {
-            status: 419,
-            ok: false,
-            json: async () => ({ error_code: 'csrf_mismatch' }),
+            status: failure.status || 200,
+            ok: (failure.status || 200) >= 200 && (failure.status || 200) < 300,
+            headers: new Headers(),
+            json: async () => {
+              throw new SyntaxError('Unexpected token < in JSON at position 0');
+            },
+            text: async () => '<html>Error</html>',
           };
+        }
+        const headers = new Headers();
+        if (failure.retryAfter) {
+          headers.set('Retry-After', String(failure.retryAfter));
         }
         return {
           status: failure.status || 500,
           ok: false,
-          json: async () => ({ error_code: 'server_error' }),
+          headers,
+          json: async () => ({
+            error_code: failure.errorCode || failure.error_code || (failure.status === 419 ? 'csrf_mismatch' : 'server_error'),
+            message: failure.message || 'Server error',
+          }),
         };
       }
+
 
       const session = this.createSession(tool);
       return {
