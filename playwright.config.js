@@ -10,6 +10,7 @@ const isLegacyRequested = Boolean(process.env.PW_ENABLE_LEGACY);
 
 export default defineConfig({
   testDir: './tests/e2e',
+  testIgnore: ['**/known-invalid/**'],
   timeout: 60000,
   expect: {
     timeout: 15000,

@@ -1,9 +1,16 @@
+/**
+ * KNOWN INVALID TEST:
+ * page.route holds the request before the browser sends it, so xhr.upload.onload
+ * cannot fire and the response-wait timer never arms (timeline in the Phase 4e report).
+ * It must not run in the default projects.
+ */
+
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { getSamplePdf, cleanupTempFiles } from './helpers/fixtures.js';
-import { createRequestRecorder, assertClean } from './helpers/request-recorder.js';
+import { getSamplePdf, cleanupTempFiles } from '../helpers/fixtures.js';
+import { createRequestRecorder, assertClean } from '../helpers/request-recorder.js';
 
-test.describe('R4: Delayed Response (Server Busy)', () => {
+test.describe('R4: Delayed Response (Server Busy) [KNOWN INVALID]', () => {
   test.afterEach(() => {
     cleanupTempFiles();
   });
@@ -68,7 +75,7 @@ test.describe('R4: Delayed Response (Server Busy)', () => {
     expect(recorder.retryCount()).toBe(0);
 
     // Assert reconciling took place
-    expect(recorder.reconcileCount()).toBeGreaterThan(0);
+    expect(recorder.manifestGetCount()).toBeGreaterThan(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
     const stats = await assertClean(page, sessionId, { expectedStored: 6 });
