@@ -1,0 +1,81 @@
+name: ka7loot-e2e
+
+services:
+  web:
+    image: nginx:1.27-alpine
+    container_name: ka7loot_e2e_web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:80"
+    volumes:
+      - .:/var/www/html:ro
+      - ./docker/nginx/e2e.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - e2e_net
+
+  app:
+    image: documorph-app:latest
+    container_name: ka7loot_e2e_app
+    restart: unless-stopped
+    environment:
+      APP_ENV: local
+      APP_KEY: base64:k29ldmaHFSMxJ22gmLm9UjYV/SHScP8ZPAPT8UsBpmw=
+      APP_DEBUG: "true"
+      FP_MAX_BATCH_FILES: "100"
+      UPLOADS_HARNESS: "true"
+      UPLOADS_HARNESS_ENABLED: "true"
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /tmp/test.sqlite
+      QUEUE_CONNECTION: database
+      SESSION_DRIVER: file
+      CACHE_STORE: file
+    volumes:
+      - .:/var/www/html
+      - e2e_storage:/var/www/html/storage
+      - e2e_tmp:/tmp
+    networks:
+      - e2e_net
+    healthcheck:
+      test: ["CMD", "php", "-r", "echo 'ok';"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  worker:
+    image: documorph-app:latest
+    container_name: ka7loot_e2e_worker
+    restart: unless-stopped
+    command: php artisan queue:work --queue=default,thumbnails --tries=2
+    environment:
+      APP_ENV: local
+      APP_KEY: base64:k29ldmaHFSMxJ22gmLm9UjYV/SHScP8ZPAPT8UsBpmw=
+      APP_DEBUG: "true"
+      FP_MAX_BATCH_FILES: "100"
+      UPLOADS_HARNESS: "true"
+      UPLOADS_HARNESS_ENABLED: "true"
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /tmp/test.sqlite
+      QUEUE_CONNECTION: database
+      SESSION_DRIVER: file
+      CACHE_STORE: file
+    volumes:
+      - .:/var/www/html
+      - e2e_storage:/var/www/html/storage
+      - e2e_tmp:/tmp
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - e2e_net
+
+networks:
+  e2e_net:
+    driver: bridge
+
+volumes:
+  e2e_storage:
+  e2e_tmp:
