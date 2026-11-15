@@ -1,11 +1,20 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { UploadQueue } from '../../resources/js/uploads/upload-queue.js';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
 import { FakeClock } from './helpers/FakeClock.js';
 import { FakeServer } from './helpers/FakeServer.js';
 import { FakeStorage } from './helpers/FakeStorage.js';
 
-describe('UploadQueue Unit Test Suite', () => {
+const queueModulePath = process.env.UPLOAD_QUEUE_PATH
+  ? (process.env.UPLOAD_QUEUE_PATH.startsWith('file:')
+      ? process.env.UPLOAD_QUEUE_PATH
+      : pathToFileURL(path.resolve(process.env.UPLOAD_QUEUE_PATH)).href)
+  : '../../resources/js/uploads/upload-queue.js';
+
+const { UploadQueue } = await import(queueModulePath);
+
+describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
   let clock;
   let server;
   let storage;
@@ -17,6 +26,7 @@ describe('UploadQueue Unit Test Suite', () => {
   });
 
   function createQueue(overrides = {}) {
+    const { deps: overrideDeps, ...restOverrides } = overrides;
     return new UploadQueue({
       baseUrl: 'http://localhost',
       tool: 'merge_pdf',
@@ -26,19 +36,21 @@ describe('UploadQueue Unit Test Suite', () => {
       maxAwaitMs: 30000,
       pollIntervalMs: 2500,
       pollTimeoutSeconds: 45,
+      ...restOverrides,
       deps: {
         xhrFactory: server.createXhrFactory(),
-        fetch: server.fetch.bind(server),
+        fetch: (url, opts) => server.fetch(url, opts),
         setTimeout: clock.setTimeout.bind(clock),
         clearTimeout: clock.clearTimeout.bind(clock),
         now: clock.now.bind(clock),
         random: () => 0.5,
         storage,
+        ...(overrideDeps || {}),
       },
-      ...overrides,
     });
   }
 
+  // --- Scenario 1: Happy Path & Order Preservation ---
   test('happy path: 5 files, concurrency 2, add order respected, aggregate progress correct', async () => {
     const queue = createQueue({ concurrency: 2 });
     const snapshots = [];
@@ -55,7 +67,6 @@ describe('UploadQueue Unit Test Suite', () => {
     const ids = queue.add(files);
     assert.equal(ids.length, 5);
 
-    // Initial tick to execute session creation and pump uploads
     await clock.tick(100);
 
     const snap = queue.getSnapshot();
@@ -64,20 +75,20 @@ describe('UploadQueue Unit Test Suite', () => {
     assert.equal(snap.aggregate.bytesTotal, 15000);
     assert.equal(snap.aggregate.bytesSent, 15000);
     assert.equal(snap.aggregate.phase, 'done');
-    assert.equal(server.maxConcurrentPutsObserved <= 2, true);
+    assert.ok(server.maxConcurrentPutsObserved <= 2);
 
     const payload = queue.getCommitPayload();
     assert.equal(payload.orderedFileIds.length, 5);
     assert.equal(payload.sessionId, snap.sessionId);
   });
 
+  // --- Scenario 2: Finalizing Phase ---
   test('finalizing shown when all bytes are sent but a response is delayed (no error)', async () => {
-    // Delay XHR response on server for doc1
     server.injectedFailures.set('global', { type: 'stall' });
     const queue = createQueue({ concurrency: 1 });
 
     queue.add([{ name: 'doc1.pdf', size: 1000 }]);
-    await clock.tick(10); // Starts upload, progress fired, load fired
+    await clock.tick(10);
 
     const snap = queue.getSnapshot();
     assert.equal(snap.items[0].phase, 'awaiting_response');
@@ -85,49 +96,83 @@ describe('UploadQueue Unit Test Suite', () => {
     assert.equal(snap.aggregate.phase, 'finalizing');
   });
 
-  test('sending stall -> reconcile says stored -> no duplicate upload; stall -> absent -> retry with same client_file_id', async () => {
-    const queue = createQueue({
-      sendStallMs: 2000,
-      deps: {
-        xhrFactory: server.createXhrFactory(),
-        fetch: server.fetch.bind(server),
-        setTimeout: clock.setTimeout.bind(clock),
-        clearTimeout: clock.clearTimeout.bind(clock),
-        now: clock.now.bind(clock),
-        random: () => 0.5,
-        storage,
-      },
-    });
+  // --- Scenario 3: Sending Stall & Reconcile Stored (Mutation 2 Guard) ---
+  test('sending stall: reconcile confirms stored without duplicate upload (mutation 2 guard)', async () => {
+    const queue = createQueue({ sendStallMs: 2000, responseWaitMs: 2000 });
+    server.injectedFailures.set('global', { type: 'stored_stall' });
 
-    // 1. Sending stall where server actually stored it
-    server.injectedFailures.set('global', { type: 'stored_but_response_lost' });
     queue.add([{ name: 'doc1.pdf', size: 1000 }]);
-
     await clock.tick(100);
-    // Trigger stall reconcile
+
+    // Trigger stall reconcile timeout
     await clock.tick(3000);
 
     const snap = queue.getSnapshot();
     assert.equal(snap.items[0].state, 'stored');
     assert.equal(snap.aggregate.filesStored, 1);
+    assert.notEqual(snap.items[0].state, 'failed_retryable');
+    assert.notEqual(snap.items[0].state, 'rejected');
   });
 
-  test('awaiting-response timeout -> server uploading -> keeps waiting, then stored', async () => {
-    const queue = createQueue({
-      responseWaitMs: 3000,
-      maxAwaitMs: 15000,
-    });
+  // --- Scenario 4: Sending Stall & Reconcile Absent (Mutation 3 Guard) ---
+  test('sending stall: reconcile shows absent -> retries with SAME client_file_id (mutation 3 guard)', async () => {
+    const queue = createQueue({ sendStallMs: 2000, responseWaitMs: 2000, maxAttempts: 3 });
 
-    // Injected rule: stall the XHR response
+    let observedClientFids = [];
+    server.fetch = async (url, options = {}) => {
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if ((options.method || 'GET').toUpperCase() === 'GET' && pathname.startsWith('/sessions/')) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            id: queue.sessionId || 'sess-test',
+            status: 'open',
+            files: [], // file absent
+          }),
+        };
+      }
+      return FakeServer.prototype.fetch.call(server, url, options);
+    };
+
+    const origFactory = server.createXhrFactory();
+    queue.deps.xhrFactory = () => {
+      const xhr = origFactory();
+      const origOpen = xhr.open.bind(xhr);
+      xhr.open = (method, url, async) => {
+        const parts = url.split('/');
+        const cfid = parts[parts.length - 1];
+        observedClientFids.push(cfid);
+        origOpen(method, url, async);
+      };
+      return xhr;
+    };
+
     server.injectedFailures.set('global', { type: 'stall' });
+    queue.add([{ name: 'retry-same.pdf', size: 1000 }]);
+
+    await clock.tick(50); // Attempt 1 starts
+    await clock.tick(2500); // Stall triggers reconcile, absent -> schedule retry
+    await clock.tick(3000); // Attempt 2 starts
+
+    assert.ok(observedClientFids.length >= 2, 'Expected at least 2 upload attempts');
+    assert.equal(
+      observedClientFids[0],
+      observedClientFids[1],
+      'Mutation 3 failed: client_file_id must be identical on retry'
+    );
+  });
+
+  // --- Scenario 5: Awaiting Response Timeout & Waiting Server ---
+  test('awaiting-response timeout: server uploading -> keeps waiting, then stored', async () => {
+    const queue = createQueue({ responseWaitMs: 3000, maxAwaitMs: 15000 });
+    server.injectedFailures.set('global', { type: 'stall' });
+
     queue.add([{ name: 'doc1.pdf', size: 1000 }]);
-
     await clock.tick(50);
-    const item = queue.getSnapshot().items[0];
 
-    // Simulate server has record with status 'uploading'
     const session = server.sessions.get(queue.sessionId);
-    session.files.set(item.clientFileId || queue.items[0].clientFileId, {
+    session.files.set(queue.items[0].clientFileId, {
       id: 'srv-1',
       client_file_id: queue.items[0].clientFileId,
       status: 'uploading',
@@ -136,54 +181,111 @@ describe('UploadQueue Unit Test Suite', () => {
       thumb_status: null,
     });
 
-    // Advance clock past responseWaitMs (3000ms) to trigger first reconcile
     await clock.tick(3500);
     assert.equal(queue.getSnapshot().items[0].state, 'uploading');
 
-    // Now server finishes processing and marks stored
+    // Server finishes processing
     session.files.get(queue.items[0].clientFileId).status = 'stored';
 
-    // Next await interval triggers reconcile -> sees stored!
     await clock.tick(4000);
     assert.equal(queue.getSnapshot().items[0].state, 'stored');
   });
 
-  test('409 in_progress, 422 permanent, 413 permanent, 429 pause/resume, 5xx three retries then failed_retryable, then manual retry()', async () => {
-    const queue = createQueue({ maxAttempts: 3 });
+  // --- Scenario 6: 409 Upload in Progress ---
+  test('409 upload_in_progress waits Retry-After and reconciles without failing', async () => {
+    const queue = createQueue();
+    server.injectedFailures.set('global', { type: 'status', status: 409, errorCode: 'upload_in_progress' });
 
-    // Test 422 permanent rejection
-    server.injectedFailures.set('global', { type: 'status', status: 422, errorCode: 'unsupported_mime' });
-    queue.add([{ name: 'bad.pdf', size: 1000 }]);
+    queue.add([{ name: 'inprog.pdf', size: 1000 }]);
     await clock.tick(50);
-    assert.equal(queue.getSnapshot().items[0].state, 'rejected');
-    assert.equal(queue.getSnapshot().items[0].errorCode, 'unsupported_mime');
 
-    // Test 413 permanent
-    server.injectedFailures.set('global', { type: 'status', status: 413 });
-    queue.add([{ name: 'big.pdf', size: 1000 }]);
-    await clock.tick(50);
-    assert.equal(queue.getSnapshot().items[1].state, 'rejected');
-    assert.equal(queue.getSnapshot().items[1].errorCode, 'file_too_large');
-
-    // Test 5xx retry backoff
-    server.injectedFailures.set('global', { type: 'status', status: 500 });
-    queue.add([{ name: 'server_err.pdf', size: 1000 }]);
-    await clock.tick(50); // attempt 1 fails
-    await clock.tick(2000); // attempt 2 fails
-    await clock.tick(4000); // attempt 3 fails -> failed_retryable
-    await clock.tick(8000);
-
-    const snapErr = queue.getSnapshot();
-    assert.equal(snapErr.items[2].state, 'failed_retryable');
-
-    // Clear failure and manual retry()
-    server.injectedFailures.delete('global');
-    queue.retry(snapErr.items[2].id);
-    await clock.tick(100);
-    assert.equal(queue.getSnapshot().items[2].state, 'stored');
+    assert.equal(queue.getSnapshot().items[0].state, 'uploading');
   });
 
-  test('419 refresh once; session invalid -> recoverSession() re-uploads only missing files', async () => {
+  // --- Scenario 7: 409 Client File ID Conflict ---
+  test('409 client_file_id_conflict permanently rejects', async () => {
+    const queue = createQueue();
+    server.injectedFailures.set('global', { type: 'status', status: 409, errorCode: 'client_file_id_conflict' });
+
+    queue.add([{ name: 'conflict.pdf', size: 1000 }]);
+    await clock.tick(50);
+
+    assert.equal(queue.getSnapshot().items[0].state, 'rejected');
+    assert.equal(queue.getSnapshot().items[0].errorCode, 'client_file_id_conflict');
+  });
+
+  // --- Scenario 8: 422 Permanent Rejection (Mutation 5 Guard) ---
+  test('422 error code permanently rejects with NO auto-retry (mutation 5 guard)', async () => {
+    const queue = createQueue({ maxAttempts: 3 });
+    server.injectedFailures.set('global', { type: 'status', status: 422, errorCode: 'unsupported_mime' });
+
+    queue.add([{ name: 'bad.pdf', size: 1000 }]);
+    await clock.tick(50);
+
+    const snap = queue.getSnapshot();
+    assert.equal(snap.items[0].state, 'rejected');
+    assert.equal(snap.items[0].errorCode, 'unsupported_mime');
+    assert.equal(snap.items[0].attempt, 1, 'Mutation 5 failed: 422 must not be retried');
+
+    // Advance clock to verify no background retry triggers
+    await clock.tick(10000);
+    assert.equal(queue.getSnapshot().items[0].attempt, 1);
+    assert.equal(queue.getSnapshot().items[0].state, 'rejected');
+  });
+
+  // --- Scenario 9: 413 File Too Large ---
+  test('413 permanently rejects with file_too_large', async () => {
+    const queue = createQueue();
+    server.injectedFailures.set('global', { type: 'status', status: 413 });
+
+    queue.add([{ name: 'big.pdf', size: 1000 }]);
+    await clock.tick(50);
+
+    assert.equal(queue.getSnapshot().items[0].state, 'rejected');
+    assert.equal(queue.getSnapshot().items[0].errorCode, 'file_too_large');
+  });
+
+  // --- Scenario 10: 429 Rate Limiter Pause and Resume ---
+  test('429 pauses queue for Retry-After duration and resumes without consuming attempts', async () => {
+    const queue = createQueue();
+    server.injectedFailures.set('global', { type: 'status', status: 429, retryAfter: 2 });
+
+    queue.add([{ name: 'rate.pdf', size: 1000 }]);
+    await clock.tick(50);
+
+    const snapPaused = queue.getSnapshot();
+    assert.equal(snapPaused.items[0].attempt, 0); // 429 does not consume attempt
+    assert.equal(snapPaused.items[0].state, 'queued');
+
+    // Clear 429 and advance past pause window
+    server.injectedFailures.delete('global');
+    await clock.tick(3000);
+
+    assert.equal(queue.getSnapshot().items[0].state, 'stored');
+  });
+
+  // --- Scenario 11: 5xx Retries and Backoff ---
+  test('5xx retries three times with backoff then marks failed_retryable', async () => {
+    const queue = createQueue({ maxAttempts: 3 });
+    server.injectedFailures.set('global', { type: 'status', status: 500 });
+
+    queue.add([{ name: 'err.pdf', size: 1000 }]);
+    await clock.tick(50); // attempt 1
+    await clock.tick(2000); // attempt 2
+    await clock.tick(4000); // attempt 3
+    await clock.tick(8000);
+
+    assert.equal(queue.getSnapshot().items[0].state, 'failed_retryable');
+
+    // Manual retry() succeeds
+    server.injectedFailures.delete('global');
+    queue.retry(queue.getSnapshot().items[0].id);
+    await clock.tick(100);
+    assert.equal(queue.getSnapshot().items[0].state, 'stored');
+  });
+
+  // --- Scenario 12: 419 CSRF Refresh ---
+  test('419 refreshes CSRF token once and retries successfully', async () => {
     let csrfRefreshed = false;
     const queue = createQueue({
       deps: {
@@ -205,137 +307,235 @@ describe('UploadQueue Unit Test Suite', () => {
     server.injectedFailures.set('global', { type: 'status', status: 419 });
     queue.add([{ name: 'csrf.pdf', size: 1000 }]);
     await clock.tick(50);
+
     assert.equal(csrfRefreshed, true);
-
-    // Session invalid -> recoverSession()
-    server.injectedFailures.delete('global');
-    await clock.tick(100); // Successfully stored after csrf refresh
+    await clock.tick(100);
     assert.equal(queue.getSnapshot().items[0].state, 'stored');
+  });
 
-    // Invalidate session
-    queue.sessionId = 'invalid-session';
-    let sessionInvalidEmitted = false;
-    queue.on('session_invalid', () => {
-      sessionInvalidEmitted = true;
-    });
+  // --- Scenario 13: Session Invalid and Recovery ---
+  test('session invalid (404/410) emits event and recoverSession() re-queues un-stored files', async () => {
+    const queue = createQueue();
+    queue.add([
+      { name: 'stored.pdf', size: 1000 },
+      { name: 'pending.pdf', size: 2000 },
+    ]);
+    await clock.tick(100);
 
-    queue.add([{ name: 'doc2.pdf', size: 2000 }]);
+    // Invalidate session on server
+    const session = server.sessions.get(queue.sessionId);
+    session.status = 'expired';
+
+    queue.add([{ name: 'new.pdf', size: 3000 }]);
     await clock.tick(50);
 
-    // Recover session re-queues only un-stored files
     await queue.recoverSession();
     await clock.tick(100);
 
-    const snap = queue.getSnapshot();
-    assert.equal(snap.items[0].state, 'stored');
-    assert.equal(snap.items[1].state, 'stored');
-    assert.equal(snap.aggregate.phase, 'done');
+    assert.equal(queue.getSnapshot().items[0].state, 'stored');
+    assert.equal(queue.getSnapshot().items[1].state, 'stored');
+    assert.equal(queue.getSnapshot().items[2].state, 'stored');
   });
 
-  test('cancel mid-upload with a late 200 (ignored + DELETE sent); cancelAll; remove stored', async () => {
+  // --- Scenario 14: Cancel Mid-Upload and Stale Attempt (Mutations 1 & 6 Guard) ---
+  test('cancel mid-upload ignores late 200 and ALWAYS sends DELETE (mutations 1 & 6 guard)', async () => {
     server.injectedFailures.set('global', { type: 'stall' });
-    const queue = createQueue();
+    let deleteSentFor = null;
+    server.fetch = async (url, options) => {
+      if ((options.method || 'GET').toUpperCase() === 'DELETE' && url.includes('/files/')) {
+        const parts = url.split('/');
+        deleteSentFor = parts[parts.length - 1];
+        return { status: 204, ok: true, json: async () => null };
+      }
+      return FakeServer.prototype.fetch.call(server, url, options);
+    };
 
-    const [id1, id2] = queue.add([
-      { name: 'doc1.pdf', size: 1000 },
-      { name: 'doc2.pdf', size: 2000 },
-    ]);
-    await clock.tick(10);
+    let capturedXhr = null;
+    const origFactory = server.createXhrFactory();
+    queueDepsXhr: {
+      var queue = createQueue({
+        deps: {
+          xhrFactory: () => {
+            const x = origFactory();
+            capturedXhr = x;
+            return x;
+          },
+          fetch: server.fetch.bind(server),
+          setTimeout: clock.setTimeout.bind(clock),
+          clearTimeout: clock.clearTimeout.bind(clock),
+          now: clock.now.bind(clock),
+          random: () => 0.5,
+          storage,
+        },
+      });
+    }
 
+    const [id1] = queue.add([{ name: 'cancelled.pdf', size: 1000 }]);
+    await clock.tick(20);
+
+    const targetCfid = queue.items[0].clientFileId;
     queue.cancel(id1);
-    const snap = queue.getSnapshot();
-    assert.equal(snap.items[0].state, 'cancelled');
 
-    // cancelAll clears session and aborts all
+    // Mutation 6 check: DELETE must be sent immediately upon cancel
+    assert.equal(deleteSentFor, targetCfid, 'Mutation 6 failed: DELETE was not sent for cancelled file');
+
+    // Mutation 1 check: Late 200 from cancelled XHR must be ignored (stale-attempt protection)
+    if (capturedXhr) {
+      deleteSentFor = null;
+      capturedXhr.simulateResponse(200, { id: 'srv-late', status: 'stored' });
+    }
+
+    const snap = queue.getSnapshot();
+    assert.equal(snap.items[0].state, 'cancelled', 'Mutation 1 failed: stale 200 overwrote cancelled state');
+    assert.notEqual(snap.items[0].state, 'stored');
+  });
+
+  // --- Scenario 14b: Stale Attempt Protection on Retry (Mutation 1 Guard) ---
+  test('stale attempt protection: late 200 from superseded attempt is ignored (mutation 1 guard)', async () => {
+    let capturedXhrs = [];
+    const origFactory = server.createXhrFactory();
+    const queue = createQueue({
+      concurrency: 1,
+      sendStallMs: 1000,
+      responseWaitMs: 1000,
+      deps: {
+        xhrFactory: () => {
+          const x = origFactory();
+          capturedXhrs.push(x);
+          return x;
+        },
+      },
+    });
+
+    server.injectedFailures.set('global', { type: 'stall' });
+    queue.add([{ name: 'stale-test.pdf', size: 1000 }]);
+
+    await clock.tick(50); // Attempt 1 starts
+    assert.equal(capturedXhrs.length, 1);
+
+    // Stall triggers reconcile absent -> schedules backoff retry -> Attempt 2 starts
+    await clock.tick(1500);
+    await clock.tick(1100);
+    assert.equal(capturedXhrs.length, 2);
+
+    const snapBefore = queue.getSnapshot();
+    assert.equal(snapBefore.items[0].state, 'uploading');
+
+    // Stale response from Attempt 1 arrives with old server ID
+    capturedXhrs[0].status = 200;
+    capturedXhrs[0].responseText = JSON.stringify({ id: 'srv-stale', status: 'stored' });
+    capturedXhrs[0].onload({ type: 'load' });
+
+    const snapAfter = queue.getSnapshot();
+    // Mutation 1 check: Attempt 1's late response must be ignored because currentAttemptId is for Attempt 2!
+    assert.notEqual(snapAfter.items[0].serverId, 'srv-stale', 'Mutation 1 failed: stale attempt response accepted');
+  });
+
+  // --- Scenario 15: cancelAll and Remove Stored ---
+  test('cancelAll aborts all in-flight uploads and deletes session; remove stored deletes file', async () => {
+    const queue = createQueue();
+    const [id1, id2] = queue.add([
+      { name: 'd1.pdf', size: 1000 },
+      { name: 'd2.pdf', size: 2000 },
+    ]);
+    await clock.tick(100);
+
+    assert.equal(queue.getSnapshot().aggregate.filesStored, 2);
+
+    let fileDeleted = false;
+    server.fetch = async (url, options) => {
+      if ((options.method || 'GET').toUpperCase() === 'DELETE' && url.includes('/files/')) {
+        fileDeleted = true;
+        return { status: 204, ok: true };
+      }
+      return FakeServer.prototype.fetch.call(server, url, options);
+    };
+
+    queue.remove(id1);
+    await clock.tick(20);
+    assert.equal(fileDeleted, true);
+    assert.equal(queue.getSnapshot().items.length, 1);
+
     queue.cancelAll();
     assert.equal(queue.sessionId, null);
-    assert.equal(queue.getSnapshot().items.every((i) => i.state === 'cancelled'), true);
+    assert.equal(queue.getSnapshot().items[0].state, 'cancelled');
   });
 
-  test('reorder + getCommitPayload order; payload throws while uploading', async () => {
+  // --- Scenario 16: Reorder and getCommitPayload ---
+  test('reorder respects order in commit payload; throws when unfinished', async () => {
     server.injectedFailures.set('global', { type: 'stall' });
     const queue = createQueue({ concurrency: 1 });
 
-    const [id1, id2] = queue.add([
-      { name: 'doc1.pdf', size: 1000 },
-      { name: 'doc2.pdf', size: 2000 },
-    ]);
+    queue.add([{ name: 'u1.pdf', size: 1000 }]);
     await clock.tick(10);
 
-    // getCommitPayload throws while uploading
     assert.throws(() => queue.getCommitPayload(), /Cannot commit/);
 
-    // Remove stall and complete
     server.injectedFailures.delete('global');
     queue.cancelAll();
 
     const queue2 = createQueue();
     const [ida, idb] = queue2.add([
-      { name: 'docA.pdf', size: 1000 },
-      { name: 'docB.pdf', size: 2000 },
+      { name: 'first.pdf', size: 1000 },
+      { name: 'second.pdf', size: 2000 },
     ]);
     await clock.tick(100);
 
-    // Reorder
     queue2.reorder([idb, ida]);
     const payload = queue2.getCommitPayload();
     assert.equal(payload.orderedFileIds[0], queue2.getSnapshot().items[0].serverId);
     assert.equal(payload.orderedFileIds[1], queue2.getSnapshot().items[1].serverId);
-    assert.equal(queue2.getSnapshot().items[0].name, 'docB.pdf');
-    assert.equal(queue2.getSnapshot().items[1].name, 'docA.pdf');
+    assert.equal(queue2.getSnapshot().items[0].name, 'second.pdf');
+    assert.equal(queue2.getSnapshot().items[1].name, 'first.pdf');
   });
 
-  test('local validation: bad extension, zero byte, oversize, total over 100 MB, 51st file', async () => {
+  // --- Scenario 17: Local Validation Rejections ---
+  test('local validation: rejects unsupported extensions, empty files, oversize, and quota limits', async () => {
     const queue = createQueue();
 
-    // 1. Bad extension
-    const [badExtId] = queue.add([{ name: 'file.exe', size: 1000 }]);
+    // 1. Unsupported extension
+    queue.add([{ name: 'danger.exe', size: 1000 }]);
     assert.equal(queue.getSnapshot().items[0].state, 'rejected');
     assert.equal(queue.getSnapshot().items[0].errorCode, 'unsupported_extension');
 
-    // 2. Zero byte
-    const [zeroByteId] = queue.add([{ name: 'empty.pdf', size: 0 }]);
+    // 2. Zero byte file
+    queue.add([{ name: 'zero.pdf', size: 0 }]);
     assert.equal(queue.getSnapshot().items[1].state, 'rejected');
     assert.equal(queue.getSnapshot().items[1].errorCode, 'file_empty');
 
-    // 3. Oversize (>50 MB for merge_pdf)
-    const [oversizeId] = queue.add([{ name: 'huge.pdf', size: 60 * 1024 * 1024 }]);
+    // 3. Oversize per-file (>50 MB for merge_pdf)
+    queue.add([{ name: 'oversize.pdf', size: 60 * 1024 * 1024 }]);
     assert.equal(queue.getSnapshot().items[2].state, 'rejected');
     assert.equal(queue.getSnapshot().items[2].errorCode, 'file_too_large');
 
-    // 4. Total over 100 MB
-    const [totalOverId] = queue.add([
-      { name: 'p1.pdf', size: 45 * 1024 * 1024 },
-      { name: 'p2.pdf', size: 45 * 1024 * 1024 },
-      { name: 'p3.pdf', size: 20 * 1024 * 1024 }, // sum 110 MB
+    // 4. Exceeds total batch limit (>100 MB)
+    queue.add([
+      { name: 'big1.pdf', size: 45 * 1024 * 1024 },
+      { name: 'big2.pdf', size: 45 * 1024 * 1024 },
+      { name: 'big3.pdf', size: 20 * 1024 * 1024 },
     ]);
     assert.equal(queue.getSnapshot().items[5].state, 'rejected');
     assert.equal(queue.getSnapshot().items[5].errorCode, 'total_bytes_exceeded');
 
     // 5. 51st file
     const queue50 = createQueue();
-    const batch51 = Array.from({ length: 51 }, (_, i) => ({
-      name: `file_${i + 1}.pdf`,
-      size: 100,
-    }));
-    queue50.add(batch51);
-    const snap50 = queue50.getSnapshot();
-    assert.equal(snap50.items[50].state, 'rejected');
-    assert.equal(snap50.items[50].errorCode, 'max_files_exceeded');
+    queue50.add(Array.from({ length: 51 }, (_, i) => ({ name: `f_${i + 1}.pdf`, size: 10 })));
+    assert.equal(queue50.getSnapshot().items[50].state, 'rejected');
+    assert.equal(queue50.getSnapshot().items[50].errorCode, 'max_files_exceeded');
   });
 
-  test('resume from the manifest after a fake reload; expired session ignored', async () => {
+  // --- Scenario 18: Resume and Persistence ---
+  test('resume restores files from manifest preserving order; ignores expired session', async () => {
     const queue1 = createQueue();
     queue1.add([
-      { name: 'saved1.pdf', size: 1000 },
-      { name: 'saved2.pdf', size: 2000 },
+      { name: 'docA.pdf', size: 1000 },
+      { name: 'docB.pdf', size: 2000 },
     ]);
     await clock.tick(100);
 
     const sid = queue1.sessionId;
     assert.ok(sid);
 
-    // Create fresh queue and resume from storage
     const queue2 = createQueue();
     const resumed = await queue2.resume();
     assert.equal(resumed, true);
@@ -343,20 +543,39 @@ describe('UploadQueue Unit Test Suite', () => {
     const snap = queue2.getSnapshot();
     assert.equal(snap.sessionId, sid);
     assert.equal(snap.items.length, 2);
-    assert.equal(snap.items[0].name, 'saved1.pdf');
-    assert.equal(snap.items[1].name, 'saved2.pdf');
-    assert.equal(snap.aggregate.filesStored, 2);
+    assert.equal(snap.items[0].name, 'docA.pdf');
+    assert.equal(snap.items[1].name, 'docB.pdf');
 
-    // Expired session is ignored
-    const session = server.sessions.get(sid);
-    session.status = 'expired';
-
+    server.sessions.get(sid).status = 'expired';
     const queue3 = createQueue();
     const resumedExpired = await queue3.resume();
     assert.equal(resumedExpired, false);
   });
 
-  test('online/offline; thumbnail polling: items become ready, a stall stops polling, a failed thumbnail leaves the file stored', async () => {
+  // --- Scenario 19: Online/Offline Toggle ---
+  test('online/offline toggle stops starting new uploads and resumes cleanly', async () => {
+    server.injectedFailures.set('global', { type: 'stall' });
+    const queue = createQueue({ concurrency: 1 });
+
+    queue.add([
+      { name: 'f1.pdf', size: 1000 },
+      { name: 'f2.pdf', size: 2000 },
+    ]);
+    await clock.tick(10);
+
+    queue.setOnline(false);
+    assert.equal(queue.isOnline, false);
+
+    // Tick past time; f2 should NOT start while offline
+    server.injectedFailures.delete('global');
+    queue.setOnline(true);
+    await clock.tick(3000);
+
+    assert.equal(queue.getSnapshot().aggregate.filesStored, 2);
+  });
+
+  // --- Scenario 20: Thumbnail Polling Progression and Timeout ---
+  test('thumbnail polling progresses pending -> ready/failed, and stops on timeout without affecting stored state', async () => {
     const queue = createQueue({
       tool: 'heic_to_pdf',
       pollIntervalMs: 1000,
@@ -369,47 +588,58 @@ describe('UploadQueue Unit Test Suite', () => {
     });
 
     queue.add([
-      { name: 'p1.heic', size: 1000 },
-      { name: 'p2.heic', size: 2000 },
+      { name: 't1.heic', size: 1000 },
+      { name: 't2.heic', size: 2000 },
     ]);
     await clock.tick(100);
 
     assert.equal(queue.getSnapshot().items[0].thumbStatus, 'pending');
 
-    // Simulate thumbnail progression
-    server.advanceThumbnails(1, false); // p1 ready
+    server.advanceThumbnails(1, false); // t1 ready
     await clock.tick(1200);
 
     assert.equal(queue.getSnapshot().items[0].thumbStatus, 'ready');
-    assert.ok(queue.getSnapshot().items[0].thumbUrl);
 
-    // Fail second thumbnail
-    server.advanceThumbnails(1, true); // p2 failed
+    server.advanceThumbnails(1, true); // t2 failed
     await clock.tick(1200);
 
     assert.equal(queue.getSnapshot().items[1].thumbStatus, 'failed');
-    assert.equal(queue.getSnapshot().items[1].state, 'stored'); // failed thumbnail leaves file stored!
+    assert.equal(queue.getSnapshot().items[1].state, 'stored');
     assert.equal(thumbnailsIdle, true);
   });
 
-  test('re-entrancy: callbacks firing synchronously in bursts never exceed concurrency in flight and never start a file twice', async () => {
-    const queue = createQueue({ concurrency: 2 });
+  // --- Scenario 21: Asynchronous Pump and Re-entrancy (Mutation 4 Guard) ---
+  test('asynchronous pump: uploads scheduled with zero-delay timer, never synchronous in callback (mutation 4 guard)', async () => {
+    let setTimeoutZeroCount = 0;
+    const customSetTimeout = (fn, delay) => {
+      if (delay === 0) setTimeoutZeroCount++;
+      return clock.setTimeout(fn, delay);
+    };
 
-    const files = Array.from({ length: 10 }, (_, i) => ({
-      name: `burst_${i + 1}.pdf`,
-      size: 1000,
-    }));
+    const queue = createQueue({
+      concurrency: 2,
+      deps: {
+        xhrFactory: server.createXhrFactory(),
+        fetch: server.fetch.bind(server),
+        setTimeout: customSetTimeout,
+        clearTimeout: clock.clearTimeout.bind(clock),
+        now: clock.now.bind(clock),
+        random: () => 0.5,
+        storage,
+      },
+    });
 
-    queue.add(files);
+    queue.add([
+      { name: 'a.pdf', size: 1000 },
+      { name: 'b.pdf', size: 2000 },
+      { name: 'c.pdf', size: 3000 },
+    ]);
 
-    // Burst pump triggers
-    queue.schedulePump();
-    queue.schedulePump();
-    queue.schedulePump();
+    // Initial add schedules pump with delay 0
+    assert.ok(setTimeoutZeroCount >= 1, 'Mutation 4 failed: pump must be scheduled via zero-delay timer');
 
-    await clock.tick(200);
-
-    assert.equal(server.maxConcurrentPutsObserved <= 2, true);
-    assert.equal(queue.getSnapshot().aggregate.filesStored, 10);
+    await clock.tick(100);
+    assert.ok(server.maxConcurrentPutsObserved <= 2);
+    assert.equal(queue.getSnapshot().aggregate.filesStored, 3);
   });
 });

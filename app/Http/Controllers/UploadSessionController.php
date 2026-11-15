@@ -83,16 +83,6 @@ class UploadSessionController extends Controller
      */
     public function show(string $sessionId, Request $request): JsonResponse
     {
-        if (file_exists(base_path('tests/js/helpers/dev-slow-route.php'))) {
-            $testHandler = require base_path('tests/js/helpers/dev-slow-route.php');
-            if (is_callable($testHandler)) {
-                $testRes = $testHandler($request, $sessionId);
-                if ($testRes !== null) {
-                    return $testRes;
-                }
-            }
-        }
-
         $session = $this->findSessionForOwner($sessionId, $request);
         if (! $session) {
             return response()->json([

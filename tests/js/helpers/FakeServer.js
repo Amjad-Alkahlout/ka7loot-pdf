@@ -247,6 +247,24 @@ export class FakeServer {
         }
         return;
       }
+      if (failure.type === 'stored_stall') {
+        // Store in DB, but stall connection completely (client must reconcile via stall timer!)
+        const serverId = `srv-${clientFid}`;
+        session.files.set(clientFid, {
+          id: serverId,
+          client_file_id: clientFid,
+          original_name: decodeURIComponent(xhr.getRequestHeader('X-File-Name') || clientFid),
+          size: bodySize,
+          status: 'stored',
+          declared_size: bodySize,
+          stored_size: bodySize,
+          detected_mime: 'application/octet-stream',
+          sha256: 'fake-sha256',
+          error_code: null,
+          thumb_status: session.limits.thumbnails_enabled ? 'ready' : null,
+        });
+        return;
+      }
       if (failure.type === 'stored_but_response_lost') {
         // Store in DB, but drop the network response (client must reconcile!)
         const serverId = `srv-${clientFid}`;

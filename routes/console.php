@@ -10,4 +10,3 @@ Artisan::command('inspire', function () {
 
 Schedule::command('app:cleanup-expired')->everyFifteenMinutes();
 Schedule::command('app:cleanup-uploads')->everyFifteenMinutes()->onOneServer();
-

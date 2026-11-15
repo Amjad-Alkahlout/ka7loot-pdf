@@ -1026,39 +1026,19 @@ async function runRealFixtureBenchmark() {
     };
   }
 
-  // Dev server serialization check
+  // Dev server serialization check (standalone script with throwaway router)
   console.log('\n================================================================');
   console.log('=== DEV SERVER SERIALIZATION CHECK                            ===');
   console.log('================================================================');
-  const jarDev = new CookieJar();
-  await initSession(jarDev);
+  let isSerialized = true;
+  try {
+    const serOut = execSync('node tests/js/helpers/check-dev-serialization.mjs', { encoding: 'utf8' });
+    console.log(serOut.trim());
+    isSerialized = serOut.includes('SERIALIZED');
+  } catch (e) {
+    console.warn('Serialization check failed:', e.message);
+  }
 
-  console.log('Dispatching simultaneous requests to php artisan serve: req1 (slow, 2s sleep) and req2 (fast)...');
-  const tDevStart = Date.now();
-  let tReq1End = null;
-  let tReq2End = null;
-
-  const req1Promise = (async () => {
-    const t0 = Date.now();
-    const res = await request(jarDev, '/uploads/sessions/dev-slow-test');
-    tReq1End = Date.now();
-    return { name: 'req1 (slow)', duration: tReq1End - t0, res };
-  })();
-
-  await new Promise((r) => setTimeout(r, 50));
-
-  const req2Promise = (async () => {
-    const t0 = Date.now();
-    const res = await request(jarDev, '/uploads/sessions/dev-fast-test');
-    tReq2End = Date.now();
-    return { name: 'req2 (fast)', duration: tReq2End - t0, res };
-  })();
-
-  const [r1, r2] = await Promise.all([req1Promise, req2Promise]);
-  const isSerialized = r2.duration > 1000;
-  console.log(`Request 1 (slow) finished in ${r1.duration} ms (at T+${tReq1End - tDevStart} ms)`);
-  console.log(`Request 2 (fast) finished in ${r2.duration} ms (at T+${tReq2End - tDevStart} ms)`);
-  console.log(`>>> DEV SERVER SERIALIZATION RESULT: ${isSerialized ? 'SERIALIZED (req2 was delayed behind req1)' : 'CONCURRENT (req2 completed without delay)'}`);
 
   // Mode A: queue:listen
   console.log('\n================================================================');

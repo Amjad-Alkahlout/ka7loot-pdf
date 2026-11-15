@@ -219,4 +219,3 @@ Route::prefix('uploads')
             Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
         });
     });
-

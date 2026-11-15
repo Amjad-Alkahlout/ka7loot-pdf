@@ -304,7 +304,7 @@ class UploadModuleFeatureTest extends TestCase
         $file = UploadFile::create([
             'upload_session_id' => $session->id,
             'client_file_id' => $clientFileId,
-            'attempt_token' => 'initial-token-11111111111111111111111111111111111111111111111111111111',
+            'attempt_token' => 'initial-token-11111111111111111111111111',
             'original_name' => 'document.pdf',
             'declared_size' => 1024,
             'status' => UploadFile::STATUS_UPLOADING,
@@ -338,7 +338,7 @@ class UploadModuleFeatureTest extends TestCase
 
         $refreshed = $file->fresh();
         $this->assertEquals(UploadFile::STATUS_STORED, $refreshed->status);
-        $this->assertNotEquals('initial-token-11111111111111111111111111111111111111111111111111111111', $refreshed->attempt_token);
+        $this->assertNotEquals('initial-token-11111111111111111111111111', $refreshed->attempt_token);
 
         Carbon::setTestNow();
     }
@@ -350,7 +350,7 @@ class UploadModuleFeatureTest extends TestCase
         $disk = Storage::disk($this->disk);
 
         // Attempt 1 creates reservation
-        $token1 = 'token-attempt-1111111111111111111111111111111111111111111111111111111';
+        $token1 = 'token-attempt-11111111111111111111111111';
         $file = UploadFile::create([
             'upload_session_id' => $session->id,
             'client_file_id' => $clientFileId,
