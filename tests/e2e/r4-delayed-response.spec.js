@@ -53,6 +53,16 @@ test.describe('R4: Delayed Response (Server Busy)', () => {
     // Wait for all 6 files to reach stored state via reconcile
     await expect(page.locator('[data-testid="stored-count"]')).toHaveText('6', { timeout: 60000 });
 
+    const queueStats = await page.evaluate(() => window.__queueStats || {});
+    console.log('[R4 QueueStats at end]:', JSON.stringify(queueStats));
+
+    console.log('[R4 Request Timeline]:');
+    for (const r of recorder.records) {
+      const parts = r.pathname.split('/');
+      const suffix = parts.slice(-2).join('/');
+      console.log(`  ${r.timestamp} [${r.type}] ${r.method} .../${suffix} status=${r.status || '-'}`);
+    }
+
     // Assert: exactly 1 PUT per file, 0 retries
     expect(recorder.putCount()).toBe(6);
     expect(recorder.retryCount()).toBe(0);
