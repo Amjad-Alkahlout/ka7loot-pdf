@@ -50,6 +50,6 @@ test.describe('R11: Session Expiry During Upload', () => {
     const newSessionId = await page.locator('[data-testid="session-id"]').textContent();
     expect(newSessionId).not.toBe(oldSessionId);
 
-    await assertClean(page, newSessionId);
+    await assertClean(page, newSessionId, { expectedStored: 6 });
   });
 });

@@ -73,6 +73,6 @@ test.describe('R7: Cancel and Re-add During Upload', () => {
     await expect(page.locator('[data-testid="stored-count"]')).toHaveText('3', { timeout: 30000 });
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 3 });
   });
 });

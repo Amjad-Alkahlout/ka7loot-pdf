@@ -46,6 +46,11 @@ test.describe('R10: Add Batch During Thumbnail Generation', () => {
     console.log(`[R10] Completed ${b2Records.length} PUT responses with 0 retries`);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: 18 });
+
+    expect(stats.sendStalls).toBe(0);
+    expect(stats.awaitTimeouts).toBe(0);
+    expect(stats.stallReconciles).toBe(0);
+    expect(stats.aborts).toBe(0);
   });
 });

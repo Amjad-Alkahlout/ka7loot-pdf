@@ -5,9 +5,9 @@ const baseURL = process.env.BASE_URL || 'http://127.0.0.1:8099';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 120000,
+  timeout: 60000,
   expect: {
-    timeout: 30000,
+    timeout: 15000,
   },
   fullyParallel: false,
   workers: 1,

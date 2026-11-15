@@ -24,7 +24,11 @@ use App\Livewire\Tools\ResizeImageComponent;
 use App\Livewire\Tools\SignPdfComponent;
 use App\Livewire\Tools\SplitPdfComponent;
 use App\Livewire\Tools\UnlockPdfComponent;
+use App\Models\UploadSession;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 
 Route::get('/', function () {
     return view('pages.home');
@@ -240,10 +244,27 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
         })->name('dev.upload-harness.queue-js');
 
         Route::get('/state/{session}', function ($sessionId) {
-            $session = \App\Models\UploadSession::with('files')->where('id', $sessionId)->first();
+            $session = UploadSession::with('files')->where('id', $sessionId)->first();
             if (! $session) {
                 return response()->json(['error' => 'not_found'], 404);
             }
+
+            $disk = Storage::disk(config('uploads.disk', 'local'));
+            $baseDir = config('uploads.directory', 'uploads');
+            $sessionDir = "{$baseDir}/{$sessionId}";
+            $diskFiles = $disk->exists($sessionDir) ? $disk->files($sessionDir) : [];
+
+            $basenames = array_map(fn ($p) => basename($p), $diskFiles);
+            $partFiles = array_values(array_filter($basenames, fn ($f) => str_ends_with($f, '.part')));
+            $binFiles = array_values(array_filter($basenames, fn ($f) => str_ends_with($f, '.bin')));
+            $thumbnailFiles = array_values(array_filter($basenames, fn ($f) => str_ends_with($f, '.thumb.jpg') || str_contains($f, 'thumb')));
+
+            $dbFileIds = $session->files->pluck('id')->all();
+            $orphans = array_values(array_filter($binFiles, function ($bin) use ($dbFileIds) {
+                $fileId = preg_replace('/\.bin$/', '', $bin);
+
+                return ! in_array($fileId, $dbFileIds, true);
+            }));
 
             return response()->json([
                 'session' => [
@@ -261,11 +282,17 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
                     'error_code' => $f->error_code,
                     'thumb_status' => $f->thumb_status,
                 ]),
+                'disk' => [
+                    'part_files' => $partFiles,
+                    'bin_files' => $binFiles,
+                    'thumbnail_files' => $thumbnailFiles,
+                    'orphans' => $orphans,
+                ],
             ]);
         })->name('dev.upload-harness.state');
 
         Route::post('/expire/{session}', function ($sessionId) {
-            $session = \App\Models\UploadSession::where('id', $sessionId)->first();
+            $session = UploadSession::where('id', $sessionId)->first();
             if (! $session) {
                 return response()->json(['error' => 'not_found'], 404);
             }
@@ -273,6 +300,6 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
             $session->update(['expires_at' => now()->subSeconds(5)]);
 
             return response()->json(['success' => true, 'expires_at' => $session->expires_at?->toISOString()]);
-        })->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class, \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->name('dev.upload-harness.expire');
+        })->withoutMiddleware([VerifyCsrfToken::class, ValidateCsrfToken::class])->name('dev.upload-harness.expire');
     });
 }

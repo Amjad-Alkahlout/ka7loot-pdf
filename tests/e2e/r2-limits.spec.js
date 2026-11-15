@@ -43,7 +43,7 @@ test.describe('R2: Limit Enforcement', () => {
     await expect(page.locator('[data-testid="stored-count"]')).toHaveText('50');
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 50 });
   });
 
   test('(b) Max total size (100 MB): 5th 24MB file rejected client-side with 0 PUTs', async ({ page }) => {
@@ -79,6 +79,6 @@ test.describe('R2: Limit Enforcement', () => {
     await expect(page.locator('[data-testid="stored-count"]')).toHaveText('4');
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 4 });
   });
 });

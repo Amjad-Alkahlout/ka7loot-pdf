@@ -81,7 +81,7 @@ test.describe('R9: Same Filename, Different Contents', () => {
       expect(dbFileA.thumb_status).toBe('ready');
       expect(dbFileB.thumb_status).toBe('ready');
 
-      await assertClean(page, sessionId);
+      await assertClean(page, sessionId, { expectedStored: 2 });
     } finally {
       if (fs.existsSync(fileA)) fs.unlinkSync(fileA);
       if (fs.existsSync(dirA)) fs.rmdirSync(dirA);

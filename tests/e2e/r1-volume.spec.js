@@ -50,6 +50,11 @@ test.describe('R1: Volume Test', () => {
     expect(recorder.retryCount()).toBe(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: fileCount });
+
+    expect(stats.sendStalls).toBe(0);
+    expect(stats.awaitTimeouts).toBe(0);
+    expect(stats.stallReconciles).toBe(0);
+    expect(stats.aborts).toBe(0);
   });
 });

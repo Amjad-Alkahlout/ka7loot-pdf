@@ -659,4 +659,69 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
     assert.ok(server.maxConcurrentPutsObserved <= 2);
     assert.equal(queue.getSnapshot().aggregate.filesStored, 3);
   });
+
+  // --- Scenario 23: getStats Diagnostic Counters ---
+  test('getStats accurately tracks putAttempts, aborts, sendStalls, awaitTimeouts, stallReconciles, and reconcileRequests', async () => {
+    const queue = createQueue({
+      sendStallMs: 1000,
+      responseWaitMs: 2000,
+    });
+
+    const initialStats = queue.getStats();
+    assert.deepEqual(initialStats, {
+      sendStalls: 0,
+      awaitTimeouts: 0,
+      stallReconciles: 0,
+      reconcileRequests: 0,
+      aborts: 0,
+      putAttempts: 0,
+    });
+
+    // 1. Upload one file normally
+    queue.add([{ name: 'normal.pdf', size: 1000 }]);
+    await clock.tick(50);
+    assert.equal(queue.getStats().putAttempts, 1);
+    assert.equal(queue.getStats().aborts, 0);
+
+    // 2. Upload file that experiences a send stall (stuck during transmission)
+    const queueStall = createQueue({
+      sendStallMs: 500,
+      deps: {
+        xhrFactory: () => {
+          const x = server.createXhrFactory()();
+          x.send = () => {
+            // stays in sending phase without completing upload.onload
+          };
+          return x;
+        },
+      },
+    });
+    queueStall.add([{ name: 'stalled.pdf', size: 1000 }]);
+    await clock.tick(10); // started upload
+    assert.equal(queueStall.getStats().putAttempts, 1);
+
+    // Advance clock past sendStallMs (500ms)
+    await clock.tick(600);
+    const stallStats = queueStall.getStats();
+    assert.equal(stallStats.sendStalls, 1);
+    assert.equal(stallStats.stallReconciles, 1);
+    assert.equal(stallStats.reconcileRequests, 1);
+
+    // 3. Upload file that experiences an await timeout
+    server.injectedFailures.set('global', { type: 'stall' });
+    const queueAwait = createQueue({ responseWaitMs: 500 });
+    queueAwait.add([{ name: 'await_stalled.pdf', size: 1000 }]);
+    await clock.tick(10); // completed byte upload, awaiting response
+    await clock.tick(600); // responseWaitMs expires
+    const awaitStats = queueAwait.getStats();
+    assert.equal(awaitStats.awaitTimeouts, 1);
+    assert.equal(awaitStats.stallReconciles, 1);
+
+    // 4. Cancel in-flight file and check aborts count
+    queue.add([{ name: 'cancel_me.pdf', size: 1000 }]);
+    await clock.tick(10);
+    const itemToCancel = queue.getSnapshot().items.find((i) => i.name === 'cancel_me.pdf');
+    queue.cancel(itemToCancel.id);
+    assert.ok(queue.getStats().aborts >= 1, 'aborts must be >= 1');
+  });
 });

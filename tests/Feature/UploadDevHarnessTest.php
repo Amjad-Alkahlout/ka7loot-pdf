@@ -100,6 +100,12 @@ class UploadDevHarnessTest extends TestCase
                     'thumb_status' => 'ready',
                 ],
             ],
+            'disk' => [
+                'part_files' => [],
+                'bin_files' => [],
+                'thumbnail_files' => [],
+                'orphans' => [],
+            ],
         ]);
 
         // 5. POST expire endpoint

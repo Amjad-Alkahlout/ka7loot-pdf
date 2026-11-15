@@ -34,7 +34,7 @@ test.describe('R6: Server Error Recovery', () => {
     expect(recorder.putCount()).toBe(2);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 1 });
   });
 
   test('(b) 429 Too Many Requests pauses queue and resumes after Retry-After', async ({ page }) => {
@@ -66,7 +66,7 @@ test.describe('R6: Server Error Recovery', () => {
     expect(recorder.putCount()).toBe(2);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 1 });
   });
 
   test('(c) 413 Payload Too Large marks file file_too_large without retry', async ({ page }) => {
@@ -95,7 +95,7 @@ test.describe('R6: Server Error Recovery', () => {
     expect(recorder.putCount()).toBe(1);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 0 });
   });
 
   test('(d) 422 Unprocessable Content (real non-HEIC disguised as .heic) marks file rejected with 1 PUT and 0 retries', async ({ page }) => {
@@ -114,7 +114,7 @@ test.describe('R6: Server Error Recovery', () => {
     expect(recorder.retryCount()).toBe(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 0 });
   });
 
   test('(e) CSRF 419 refreshes token and retries with at most 2 PUTs', async ({ page }) => {
@@ -144,6 +144,6 @@ test.describe('R6: Server Error Recovery', () => {
     expect(recorder.putCount()).toBeLessThanOrEqual(2);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 1 });
   });
 });

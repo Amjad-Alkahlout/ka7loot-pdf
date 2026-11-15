@@ -99,6 +99,36 @@ export class UploadQueue {
     this.lastThumbProgressAt = null;
     this.queuePausedUntil = 0;
     this.csrfRefreshedForSession = false;
+
+    this.stats = {
+      sendStalls: 0,
+      awaitTimeouts: 0,
+      stallReconciles: 0,
+      reconcileRequests: 0,
+      aborts: 0,
+      putAttempts: 0,
+    };
+  }
+
+  getStats() {
+    return {
+      sendStalls: this.stats.sendStalls,
+      awaitTimeouts: this.stats.awaitTimeouts,
+      stallReconciles: this.stats.stallReconciles,
+      reconcileRequests: this.stats.reconcileRequests,
+      aborts: this.stats.aborts,
+      putAttempts: this.stats.putAttempts,
+    };
+  }
+
+  abortItemXhr(item) {
+    if (item && item.inFlightXhr) {
+      this.stats.aborts++;
+      try {
+        item.inFlightXhr.abort();
+      } catch (e) {}
+      item.inFlightXhr = null;
+    }
   }
 
   // --- Event Emitter ---
@@ -316,9 +346,7 @@ export class UploadQueue {
     const item = this.items[index];
 
     if (item.state === 'uploading' && item.inFlightXhr) {
-      try {
-        item.inFlightXhr.abort();
-      } catch (e) {}
+      this.abortItemXhr(item);
       this.clearItemTimers(item);
     }
 
@@ -339,9 +367,7 @@ export class UploadQueue {
     if (item.state === 'cancelled') return;
 
     if (item.inFlightXhr) {
-      try {
-        item.inFlightXhr.abort();
-      } catch (e) {}
+      this.abortItemXhr(item);
     }
     this.clearItemTimers(item);
 
@@ -361,9 +387,7 @@ export class UploadQueue {
   cancelAll() {
     for (const item of this.items) {
       if (item.inFlightXhr) {
-        try {
-          item.inFlightXhr.abort();
-        } catch (e) {}
+        this.abortItemXhr(item);
       }
       this.clearItemTimers(item);
       item.state = 'cancelled';
@@ -472,9 +496,7 @@ export class UploadQueue {
     this.isDestroyed = true;
     for (const item of this.items) {
       if (item.inFlightXhr) {
-        try {
-          item.inFlightXhr.abort();
-        } catch (e) {}
+        this.abortItemXhr(item);
       }
       this.clearItemTimers(item);
     }
@@ -710,6 +732,7 @@ export class UploadQueue {
     item.state = 'uploading';
     item.phase = 'sending';
     item.attempt++;
+    this.stats.putAttempts++;
     item.bytesSent = 0;
     const attemptId = this.deps.uuid();
     item.currentAttemptId = attemptId;
@@ -734,6 +757,8 @@ export class UploadQueue {
       this.clearItemTimer(item, 'sendTimer');
       item.sendTimer = this.deps.setTimeout(() => {
         if (item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'sending') {
+          this.stats.sendStalls++;
+          this.stats.stallReconciles++;
           this.reconcile(item, attemptId).catch(() => {});
         }
       }, this.sendStallMs);
@@ -744,6 +769,8 @@ export class UploadQueue {
       item.awaitStartedAt = this.deps.now();
       item.awaitTimer = this.deps.setTimeout(() => {
         if (item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'awaiting_response') {
+          this.stats.awaitTimeouts++;
+          this.stats.stallReconciles++;
           this.reconcile(item, attemptId).catch(() => {});
         }
       }, this.responseWaitMs);
@@ -902,6 +929,8 @@ export class UploadQueue {
   async reconcile(item, attemptId, networkFailed = false) {
     if (item.currentAttemptId !== attemptId && item.state !== 'uploading') return;
 
+    this.stats.reconcileRequests++;
+
     let manifest = null;
     try {
       manifest = await this.fetchManifestWithRetries();
@@ -916,10 +945,7 @@ export class UploadQueue {
         item.state = 'failed_retryable';
         item.errorCode = 'manifest_unreachable';
         if (item.inFlightXhr) {
-          try {
-            item.inFlightXhr.abort();
-          } catch (e) {}
-          item.inFlightXhr = null;
+          this.abortItemXhr(item);
         }
         this.clearItemTimers(item);
         this.notify();
@@ -932,10 +958,7 @@ export class UploadQueue {
 
     if (serverFile && serverFile.status === 'stored') {
       if (item.inFlightXhr) {
-        try {
-          item.inFlightXhr.abort();
-        } catch (e) {}
-        item.inFlightXhr = null;
+        this.abortItemXhr(item);
       }
       this.clearItemTimers(item);
 
@@ -954,10 +977,7 @@ export class UploadQueue {
 
     if (serverFile && serverFile.status === 'rejected') {
       if (item.inFlightXhr) {
-        try {
-          item.inFlightXhr.abort();
-        } catch (e) {}
-        item.inFlightXhr = null;
+        this.abortItemXhr(item);
       }
       this.clearItemTimers(item);
 
@@ -975,6 +995,8 @@ export class UploadQueue {
         this.clearItemTimer(item, 'awaitTimer');
         item.awaitTimer = this.deps.setTimeout(() => {
           if (item.currentAttemptId === attemptId && item.state === 'uploading') {
+            this.stats.awaitTimeouts++;
+            this.stats.stallReconciles++;
             this.reconcile(item, attemptId).catch(() => {});
           }
         }, Math.min(this.responseWaitMs, this.maxAwaitMs - elapsed));
@@ -984,10 +1006,7 @@ export class UploadQueue {
 
     // Absent or timed out: abort current XHR and retry
     if (item.inFlightXhr) {
-      try {
-        item.inFlightXhr.abort();
-      } catch (e) {}
-      item.inFlightXhr = null;
+      this.abortItemXhr(item);
     }
     this.clearItemTimers(item);
 

@@ -8,6 +8,7 @@ test.describe('R3: Slow Uplink', () => {
   });
 
   test('uploads 6 real HEIC files with 500 KB/s upload throttling without false stalls or retries', async ({ page }) => {
+    test.setTimeout(180000);
     const files = getRealHeicFiles(6, 'r3_slow');
     const recorder = createRequestRecorder(page);
 
@@ -32,6 +33,11 @@ test.describe('R3: Slow Uplink', () => {
     expect(recorder.retryCount()).toBe(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: 6 });
+
+    expect(stats.sendStalls).toBe(0);
+    expect(stats.awaitTimeouts).toBe(0);
+    expect(stats.stallReconciles).toBe(0);
+    expect(stats.aborts).toBe(0);
   });
 });

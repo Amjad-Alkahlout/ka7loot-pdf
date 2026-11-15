@@ -4,28 +4,33 @@ const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribut
 const urlParams = new URLSearchParams(window.location.search);
 const tool = urlParams.get('tool') || 'heic_to_pdf';
 const concurrency = parseInt(urlParams.get('concurrency') || '2', 10);
-const responseWaitMs = urlParams.get('responseWaitMs') ? parseInt(urlParams.get('responseWaitMs'), 10) : 10000;
-const sendStallMs = urlParams.get('sendStallMs') ? parseInt(urlParams.get('sendStallMs'), 10) : 5000;
-const pollTimeoutSeconds = urlParams.get('pollTimeoutSeconds')
-  ? parseInt(urlParams.get('pollTimeoutSeconds'), 10)
-  : (urlParams.get('thumbnailStallSeconds') ? parseInt(urlParams.get('thumbnailStallSeconds'), 10) : 45);
-
-const queue = new UploadQueue({
+const queueOptions = {
   baseUrl: `${window.location.origin}/uploads`,
   tool,
   concurrency,
-  responseWaitMs,
-  sendStallMs,
-  pollIntervalMs: 2000,
-  pollTimeoutSeconds,
   deps: {
     getCsrf: () => csrfToken,
-    storage: window.localStorage,
+    storage: window.sessionStorage,
   },
-});
+};
+
+if (urlParams.has('sendStallMs')) {
+  queueOptions.sendStallMs = parseInt(urlParams.get('sendStallMs'), 10);
+}
+if (urlParams.has('responseWaitMs')) {
+  queueOptions.responseWaitMs = parseInt(urlParams.get('responseWaitMs'), 10);
+}
+if (urlParams.has('pollIntervalMs')) {
+  queueOptions.pollIntervalMs = parseInt(urlParams.get('pollIntervalMs'), 10);
+}
+if (urlParams.has('pollTimeoutSeconds') || urlParams.has('thumbnailStallSeconds')) {
+  queueOptions.pollTimeoutSeconds = parseInt(urlParams.get('pollTimeoutSeconds') || urlParams.get('thumbnailStallSeconds'), 10);
+}
+
+const queue = new UploadQueue(queueOptions);
 
 if (urlParams.get('thumbnailStallSeconds') || urlParams.get('pollTimeoutSeconds')) {
-  const forcedTimeout = pollTimeoutSeconds;
+  const forcedTimeout = queueOptions.pollTimeoutSeconds;
   const origEnsure = queue.ensureSession.bind(queue);
   queue.ensureSession = async function (...args) {
     const res = await origEnsure(...args);
@@ -35,6 +40,10 @@ if (urlParams.get('thumbnailStallSeconds') || urlParams.get('pollTimeoutSeconds'
 }
 
 window.__uploadQueue = queue;
+Object.defineProperty(window, '__queueStats', {
+  get: () => queue.getStats(),
+  configurable: true,
+});
 window.__events = [];
 window.__uiMessages = [];
 window.__harnessEvents = window.__events; // backwards compatibility

@@ -24,6 +24,7 @@ test.describe('R12: Thumbnail Queue Stop', () => {
   });
 
   test('stops thumbnail polling after stall timeout when worker is dead without breaking stored state', async ({ page }) => {
+    test.setTimeout(120000);
     // 1. Kill the dev queue worker process
     if (fs.existsSync(PID_FILE)) {
       try {
@@ -74,7 +75,7 @@ test.describe('R12: Thumbnail Queue Stop', () => {
     expect(await thumbImgs.count()).toBe(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    await assertClean(page, sessionId, { expectedStored: 6 });
 
     // Restart worker for any subsequent runs
     const workerProc = spawn('php', ['artisan', 'queue:work', '--queue=default,thumbnails', '--tries=2', '--max-time=3600'], {

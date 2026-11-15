@@ -49,6 +49,6 @@ test.describe('R8: Page Reload Mid-Upload', () => {
     const sessionIdAfter = await page.locator('[data-testid="session-id"]').textContent();
     expect(sessionIdAfter).toBe(sessionIdBeforeReload);
 
-    await assertClean(page, sessionIdAfter);
+    await assertClean(page, sessionIdAfter, { expectedStored: 12 });
   });
 });

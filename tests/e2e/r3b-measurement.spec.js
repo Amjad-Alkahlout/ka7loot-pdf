@@ -46,7 +46,7 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
     }
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: 4 });
 
     return {
       concurrency,
@@ -54,6 +54,7 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
       reconcileCount,
       retryCount,
       putCount: recorder.putCount(),
+      stats,
     };
   }
 
@@ -70,5 +71,15 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
     expect(c2.putCount).toBe(4);
     expect(c1.retryCount).toBe(0);
     expect(c2.retryCount).toBe(0);
+
+    expect(c1.stats.sendStalls).toBe(0);
+    expect(c1.stats.awaitTimeouts).toBe(0);
+    expect(c1.stats.stallReconciles).toBe(0);
+    expect(c1.stats.aborts).toBe(0);
+
+    expect(c2.stats.sendStalls).toBe(0);
+    expect(c2.stats.awaitTimeouts).toBe(0);
+    expect(c2.stats.stallReconciles).toBe(0);
+    expect(c2.stats.aborts).toBe(0);
   });
 });

@@ -85,19 +85,25 @@ test.describe('R5: Connection Loss Mid-Upload', () => {
       return window.__uploadQueue.items.map((i) => ({
         name: i.name,
         clientFileId: i.clientFileId,
+        attempt: i.attempt,
       }));
     });
     expect(qItems.length).toBe(6);
 
+    // R5(a) asserts putAttempts == 2 for each retried file (Files 1, 2, 3)
     for (let i = 0; i < 3; i++) {
       expect(recorder.putCount(qItems[i].clientFileId)).toBe(2);
+      expect(qItems[i].attempt).toBe(2);
     }
 
+    // R5(b) asserts 1 for reconciled files (Files 4, 5, 6)
     for (let i = 3; i < 6; i++) {
       expect(recorder.putCount(qItems[i].clientFileId)).toBe(1);
+      expect(qItems[i].attempt).toBe(1);
     }
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: 6 });
+    expect(stats.putAttempts).toBe(9);
   });
 });

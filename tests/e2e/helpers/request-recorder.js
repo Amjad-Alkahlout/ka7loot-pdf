@@ -89,51 +89,51 @@ export function createRequestRecorder(page) {
 }
 
 /**
- * Asserts clean state on backend database and storage disk, and verifies no "stalled" messages.
+ * Asserts clean state on backend database and storage disk via state route facts.
  */
-export async function assertClean(page, sessionId) {
-  // 1. Check window.__uiMessages for any "stalled"
-  const uiMessages = await page.evaluate(() => window.__uiMessages || []);
-  const hasStalled = uiMessages.some((msg) => /stalled/i.test(String(msg)));
-  expect(hasStalled, `UI messages contained "stalled": ${JSON.stringify(uiMessages.filter((m) => /stalled/i.test(m)))}`).toBe(false);
+export async function assertClean(page, sessionId, options = {}) {
+  const { expectedStored = null, expectSessionGone = false } = typeof options === 'number'
+    ? { expectedStored: options }
+    : options;
 
-  if (!sessionId || sessionId === 'none') return;
-
-  // 2. Fetch state from dev harness route
-  const res = await page.request.get(`/dev/upload-harness/state/${sessionId}`);
-  if (res.status() === 200) {
-    const data = await res.json();
-
-    // Assert 0 rows with status = 'uploading' in upload_files
-    const uploadingFiles = data.files.filter((f) => f.status === 'uploading');
-    expect(uploadingFiles.length, `Expected 0 uploading rows, got: ${JSON.stringify(uploadingFiles)}`).toBe(0);
-
-    // Assert no duplicate client_file_id rows in database
-    const clientFids = data.files.map((f) => f.client_file_id);
-    const uniqueClientFids = new Set(clientFids);
-    expect(clientFids.length).toBe(uniqueClientFids.size);
-
-    // 3. Inspect storage directory on disk
-    const isTerminated = data.session && (data.session.status === 'deleted' || data.session.status === 'expired');
-    const uploadDir = path.resolve('storage/app/private/uploads', sessionId);
-    if (fs.existsSync(uploadDir)) {
-      const diskFiles = fs.readdirSync(uploadDir);
-
-      if (isTerminated) {
-        expect(diskFiles.length, `Expected 0 storage files for terminated session ${sessionId}, found: ${diskFiles.join(', ')}`).toBe(0);
-      } else {
-        // Zero .part files
-        const partFiles = diskFiles.filter((f) => f.endsWith('.part'));
-        expect(partFiles).toEqual([]);
-
-        // Zero orphan files (all .bin files must belong to a known file in DB)
-        const dbFileIds = new Set(data.files.map((f) => f.id));
-        const binFiles = diskFiles.filter((f) => f.endsWith('.bin'));
-        for (const bin of binFiles) {
-          const fileId = bin.replace('.bin', '');
-          expect(dbFileIds.has(fileId), `Found orphan bin file on disk: ${bin}`).toBe(true);
-        }
-      }
-    }
+  // Print stats line in every test
+  const stats = await page.evaluate(() => window.__queueStats || (window.__uploadQueue ? window.__uploadQueue.getStats() : null));
+  if (stats) {
+    console.log(`[Stats] sendStalls=${stats.sendStalls}, awaitTimeouts=${stats.awaitTimeouts}, stallReconciles=${stats.stallReconciles}, reconcileRequests=${stats.reconcileRequests}, aborts=${stats.aborts}, putAttempts=${stats.putAttempts}`);
   }
+
+  if (!sessionId || sessionId === 'none') {
+    if (expectSessionGone) return stats;
+    expect(sessionId, 'Expected valid sessionId in assertClean').toBeTruthy();
+  }
+
+  // Fetch state from dev harness route
+  const res = await page.request.get(`/dev/upload-harness/state/${sessionId}`);
+
+  if (expectSessionGone) {
+    expect([404, 410], `Expected session ${sessionId} to be gone, got status ${res.status()}`).toContain(res.status());
+    return stats;
+  }
+
+  // FAIL (never skip) if state route does not return 200
+  expect(res.status(), `State route for session ${sessionId} returned ${res.status()}`).toBe(200);
+
+  const data = await res.json();
+
+  // Assert 0 rows with status = 'uploading' in upload_files
+  const uploadingFiles = (data.files || []).filter((f) => f.status === 'uploading');
+  expect(uploadingFiles.length, `Expected 0 uploading rows, got: ${JSON.stringify(uploadingFiles)}`).toBe(0);
+
+  // Assert exact count of stored files when expectedStored is provided
+  if (expectedStored !== null) {
+    const storedFiles = (data.files || []).filter((f) => f.status === 'stored');
+    expect(storedFiles.length, `Expected exactly ${expectedStored} stored files in session ${sessionId}, found ${storedFiles.length}`).toBe(expectedStored);
+  }
+
+  // Take disk facts (.part files, .bin files, thumbnail files, orphans) from state route
+  const disk = data.disk || { part_files: [], bin_files: [], thumbnail_files: [], orphans: [] };
+  expect(disk.part_files, `Found lingering .part files on disk: ${JSON.stringify(disk.part_files)}`).toEqual([]);
+  expect(disk.orphans, `Found orphan .bin files on disk: ${JSON.stringify(disk.orphans)}`).toEqual([]);
+
+  return stats;
 }

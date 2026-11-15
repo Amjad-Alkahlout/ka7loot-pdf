@@ -61,6 +61,11 @@ test.describe('R4: Delayed Response (Server Busy)', () => {
     expect(recorder.reconcileCount()).toBeGreaterThan(0);
 
     const sessionId = await page.locator('[data-testid="session-id"]').textContent();
-    await assertClean(page, sessionId);
+    const stats = await assertClean(page, sessionId, { expectedStored: 6 });
+
+    expect(stats.awaitTimeouts).toBeGreaterThanOrEqual(1);
+    expect(stats.stallReconciles).toBeGreaterThanOrEqual(1);
+    expect(stats.putAttempts).toBe(6);
+    expect(stats.sendStalls).toBe(0);
   });
 });
