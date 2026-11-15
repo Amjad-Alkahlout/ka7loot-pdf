@@ -3,6 +3,11 @@ import { defineConfig, devices } from '@playwright/test';
 const hasCustomBaseUrl = Boolean(process.env.BASE_URL);
 const baseURL = process.env.BASE_URL || 'http://127.0.0.1:8099';
 
+if (process.argv.some((arg) => arg.includes('legacy'))) {
+  process.env.PW_ENABLE_LEGACY = '1';
+}
+const isLegacyRequested = Boolean(process.env.PW_ENABLE_LEGACY);
+
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 60000,
@@ -33,5 +38,14 @@ export default defineConfig({
       use: { ...devices['Desktop Safari'] },
       testMatch: /.*(s1|s4|s5|s7|s9|r1|r4|r5|r7|r9)-.*\.spec\.js/,
     },
+    ...(isLegacyRequested
+      ? [
+          {
+            name: 'legacy',
+            testDir: './tests/e2e-legacy',
+            use: { ...devices['Desktop Chrome'] },
+          },
+        ]
+      : []),
   ],
 });
