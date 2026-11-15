@@ -44,6 +44,12 @@ export default async function globalSetup() {
     stdio: 'ignore',
   });
 
+  try {
+    os.setPriority(workerProc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch (e) {
+    // ignore if not supported
+  }
+
   fs.writeFileSync(PID_FILE, JSON.stringify({ servePid: serveProc.pid, workerPid: workerProc.pid }));
   console.log(`[Playwright Global Setup] Started server PID ${serveProc.pid}, worker PID ${workerProc.pid}`);
 

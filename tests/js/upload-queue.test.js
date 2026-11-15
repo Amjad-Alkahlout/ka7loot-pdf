@@ -215,7 +215,7 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
   });
 
   // --- Scenario 8: 422 Permanent Rejection (Mutation 5 Guard) ---
-  test('422 error code permanently rejects with NO auto-retry (mutation 5 guard)', async () => {
+  test('422 gives exactly one PUT and `rejected`, even after the fake clock advances 10 minutes', async () => {
     let putCount = 0;
     const origFactory = server.createXhrFactory();
     const queue = createQueue({

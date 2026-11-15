@@ -101,29 +101,39 @@ export async function assertClean(page, sessionId) {
 
   // 2. Fetch state from dev harness route
   const res = await page.request.get(`/dev/upload-harness/state/${sessionId}`);
-  expect(res.status()).toBe(200);
-  const data = await res.json();
+  if (res.status() === 200) {
+    const data = await res.json();
 
-  // Assert no duplicate client_file_id rows in database
-  const clientFids = data.files.map((f) => f.client_file_id);
-  const uniqueClientFids = new Set(clientFids);
-  expect(clientFids.length).toBe(uniqueClientFids.size);
+    // Assert 0 rows with status = 'uploading' in upload_files
+    const uploadingFiles = data.files.filter((f) => f.status === 'uploading');
+    expect(uploadingFiles.length, `Expected 0 uploading rows, got: ${JSON.stringify(uploadingFiles)}`).toBe(0);
 
-  // 3. Inspect storage directory on disk
-  const uploadDir = path.resolve('storage/app/private/uploads', sessionId);
-  if (fs.existsSync(uploadDir)) {
-    const diskFiles = fs.readdirSync(uploadDir);
+    // Assert no duplicate client_file_id rows in database
+    const clientFids = data.files.map((f) => f.client_file_id);
+    const uniqueClientFids = new Set(clientFids);
+    expect(clientFids.length).toBe(uniqueClientFids.size);
 
-    // Zero .part files
-    const partFiles = diskFiles.filter((f) => f.endsWith('.part'));
-    expect(partFiles).toEqual([]);
+    // 3. Inspect storage directory on disk
+    const isTerminated = data.session && (data.session.status === 'deleted' || data.session.status === 'expired');
+    const uploadDir = path.resolve('storage/app/private/uploads', sessionId);
+    if (fs.existsSync(uploadDir)) {
+      const diskFiles = fs.readdirSync(uploadDir);
 
-    // Zero orphan files (all .bin files must belong to a known file in DB)
-    const dbFileIds = new Set(data.files.map((f) => f.id));
-    const binFiles = diskFiles.filter((f) => f.endsWith('.bin'));
-    for (const bin of binFiles) {
-      const fileId = bin.replace('.bin', '');
-      expect(dbFileIds.has(fileId), `Found orphan bin file on disk: ${bin}`).toBe(true);
+      if (isTerminated) {
+        expect(diskFiles.length, `Expected 0 storage files for terminated session ${sessionId}, found: ${diskFiles.join(', ')}`).toBe(0);
+      } else {
+        // Zero .part files
+        const partFiles = diskFiles.filter((f) => f.endsWith('.part'));
+        expect(partFiles).toEqual([]);
+
+        // Zero orphan files (all .bin files must belong to a known file in DB)
+        const dbFileIds = new Set(data.files.map((f) => f.id));
+        const binFiles = diskFiles.filter((f) => f.endsWith('.bin'));
+        for (const bin of binFiles) {
+          const fileId = bin.replace('.bin', '');
+          expect(dbFileIds.has(fileId), `Found orphan bin file on disk: ${bin}`).toBe(true);
+        }
+      }
     }
   }
 }

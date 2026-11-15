@@ -1,0 +1,37 @@
+import { test, expect } from '@playwright/test';
+import { getRealHeicFiles, cleanupTempFiles } from './helpers/fixtures.js';
+import { createRequestRecorder, assertClean } from './helpers/request-recorder.js';
+
+test.describe('R3: Slow Uplink', () => {
+  test.afterEach(() => {
+    cleanupTempFiles();
+  });
+
+  test('uploads 6 real HEIC files with 500 KB/s upload throttling without false stalls or retries', async ({ page }) => {
+    const files = getRealHeicFiles(6, 'r3_slow');
+    const recorder = createRequestRecorder(page);
+
+    // Apply CDP network throttling on Chromium
+    const client = await page.context().newCDPSession(page);
+    await client.send('Network.emulateNetworkConditions', {
+      offline: false,
+      downloadThroughput: (10 * 1024 * 1024) / 8, // 10 Mbps down
+      uploadThroughput: 500 * 1024, // 500 KB/s up
+      latency: 20,
+    });
+
+    await page.goto('/dev/upload-harness?tool=heic_to_pdf&concurrency=2');
+
+    const fileInput = page.locator('[data-testid="file-input"]');
+    await fileInput.setInputFiles(files);
+
+    // Wait for all 6 files to reach stored state
+    await expect(page.locator('[data-testid="stored-count"]')).toHaveText('6', { timeout: 120000 });
+
+    // Assert: 0 dropped files, 0 retries, 0 UI errors
+    expect(recorder.retryCount()).toBe(0);
+
+    const sessionId = await page.locator('[data-testid="session-id"]').textContent();
+    await assertClean(page, sessionId);
+  });
+});

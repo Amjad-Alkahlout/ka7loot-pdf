@@ -20,8 +20,19 @@ const queue = new UploadQueue({
   pollTimeoutSeconds,
   deps: {
     getCsrf: () => csrfToken,
+    storage: window.localStorage,
   },
 });
+
+if (urlParams.get('thumbnailStallSeconds') || urlParams.get('pollTimeoutSeconds')) {
+  const forcedTimeout = pollTimeoutSeconds;
+  const origEnsure = queue.ensureSession.bind(queue);
+  queue.ensureSession = async function (...args) {
+    const res = await origEnsure(...args);
+    this.pollTimeoutSeconds = forcedTimeout;
+    return res;
+  };
+}
 
 window.__uploadQueue = queue;
 window.__events = [];
