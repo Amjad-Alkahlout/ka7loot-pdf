@@ -33,7 +33,7 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
     const totalDurationMs = Date.now() - start;
 
     const putRequests = recorder.putRequests();
-    const reconcileCount = recorder.reconcileCount();
+    const manifestGetCount = recorder.manifestGetCount();
     const retryCount = recorder.retryCount();
 
     // Calculate per-file PUT durations
@@ -51,7 +51,7 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
     return {
       concurrency,
       totalDurationMs,
-      reconcileCount,
+      manifestGetCount,
       retryCount,
       putCount: recorder.putCount(),
       stats,
@@ -62,10 +62,10 @@ test.describe('R3b: Measurement - Concurrency 1 vs 2 Under Network Constraint', 
     test.setTimeout(400000);
 
     const c1 = await runThrottledUpload(page, 1);
-    console.log(`[R3b Results - Concurrency 1] Duration: ${(c1.totalDurationMs / 1000).toFixed(2)}s, Reconciles: ${c1.reconcileCount}, Retries: ${c1.retryCount}, Total PUTs: ${c1.putCount}`);
+    console.log(`[R3b Results - Concurrency 1] Duration: ${(c1.totalDurationMs / 1000).toFixed(2)}s, Manifest GETs: ${c1.manifestGetCount}, Retries: ${c1.retryCount}, Total PUTs: ${c1.putCount}`);
 
     const c2 = await runThrottledUpload(page, 2);
-    console.log(`[R3b Results - Concurrency 2] Duration: ${(c2.totalDurationMs / 1000).toFixed(2)}s, Reconciles: ${c2.reconcileCount}, Retries: ${c2.retryCount}, Total PUTs: ${c2.putCount}`);
+    console.log(`[R3b Results - Concurrency 2] Duration: ${(c2.totalDurationMs / 1000).toFixed(2)}s, Manifest GETs: ${c2.manifestGetCount}, Retries: ${c2.retryCount}, Total PUTs: ${c2.putCount}`);
 
     expect(c1.putCount).toBe(4);
     expect(c2.putCount).toBe(4);

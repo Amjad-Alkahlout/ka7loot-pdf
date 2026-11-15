@@ -60,9 +60,9 @@ test.describe('R12: Thumbnail Queue Stop', () => {
     console.log('[R12] thumbnails_idle emitted. Monitoring GET requests for 10 seconds...');
 
     // Count manifest GETs after idle was emitted
-    const getCountBeforeWait = recorder.reconcileCount();
+    const getCountBeforeWait = recorder.manifestGetCount();
     await page.waitForTimeout(10000);
-    const getCountAfterWait = recorder.reconcileCount();
+    const getCountAfterWait = recorder.manifestGetCount();
 
     // Exactly 0 manifest GET requests after polling stops
     expect(getCountAfterWait - getCountBeforeWait).toBe(0);

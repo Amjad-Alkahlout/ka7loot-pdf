@@ -71,7 +71,7 @@ export function createRequestRecorder(page) {
         (r) => r.type === 'request' && r.method === 'GET' && !r.pathname.includes('/thumbnail') && r.pathname.includes('/sessions/')
       );
     },
-    reconcileCount() {
+    manifestGetCount() {
       return this.reconcileRequests().length;
     },
     retryCount(clientFileId = null) {

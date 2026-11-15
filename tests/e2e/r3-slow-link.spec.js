@@ -46,7 +46,8 @@ test.describe('R3: Slow Uplink', () => {
     const metrics = calculateUploadMetrics(files, durationMs, {
       ...stats,
       retries: recorder.retryCount(),
-      reconciles: recorder.reconcileCount(),
+      manifestGets: recorder.manifestGetCount(),
+      reconciles: stats.stallReconciles,
       putAttempts: recorder.putCount(),
       stored: 6,
       thumbs: 6,
