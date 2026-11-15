@@ -44,17 +44,17 @@ UPLOADS_UPLOADING_STALE_SECONDS=180
 
 ## 3. Background Worker Configuration
 
-Thumbnail generation (for HEIC and other image files) and file processing jobs run asynchronously via Laravel queues.
+Preview/thumbnail generation (for HEIC and other image files) and file processing jobs run asynchronously via Laravel queues.
 
 ### Worker Command
-Run the queue worker with both `default` and `thumbnails` queues:
+Run the queue worker with explicit flags for `default`, `thumbnails`, and `previews` queues:
 
 ```bash
-php artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600
+php artisan queue:work --queue=default,thumbnails,previews --tries=2 --max-time=3600
 ```
 
 ### Process Priority
-To prevent CPU-intensive image decoding and thumbnail generation from starving web request threads:
+To prevent CPU-intensive image decoding and preview generation from starving web request threads:
 
 - **Linux / systemd**:
   Run the worker under `nice -n 10` or configure `Nice=10` in the systemd service file:
@@ -68,7 +68,7 @@ To prevent CPU-intensive image decoding and thumbnail generation from starving w
   Group=www-data
   Restart=always
   Nice=10
-  ExecStart=/usr/bin/php /var/www/pdf-project/artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600
+  ExecStart=/usr/bin/php /var/www/pdf-project/artisan queue:work --queue=default,thumbnails,previews --tries=2 --max-time=3600
 
   [Install]
   WantedBy=multi-user.target
@@ -77,13 +77,31 @@ To prevent CPU-intensive image decoding and thumbnail generation from starving w
 - **Windows**:
   Run worker processes with BelowNormal priority:
   ```powershell
-  $p = Start-Process php -ArgumentList 'artisan','queue:work','--queue=default,thumbnails','--tries=2','--max-time=3600' -PassThru
+  $p = Start-Process php -ArgumentList 'artisan','queue:work','--queue=default,thumbnails,previews','--tries=2','--max-time=3600' -PassThru
   $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
   ```
 
 ---
 
-## 4. Web Server (Nginx & PHP-FPM) Configuration
+## 4. Deployment Pre-Flight Checks (`uploads:doctor`)
+
+Before deploying or switching tool upload drivers to `api`, execute the read-only pre-flight doctor check:
+
+```bash
+php artisan uploads:doctor
+```
+
+This command inspects:
+1. **Database Migrations**: Verifies `upload_sessions` and `upload_files` tables exist along with required columns (`attempt_token`, `last_progress_at`).
+2. **Upload Disk Writability**: Verifies the configured `uploads.disk` and upload directory are writable by creating, validating, and removing a temporary probe file.
+3. **Driver Flags**: Validates that all tool drivers configured under `config/uploads.php` contain valid values (`livewire` or `api`).
+4. **Queue Worker Health**: Checks whether any pending jobs older than 60 seconds exist on any queue, outputting a warning with the queue name and pending job count.
+
+**Exit Code**: Exits `0` on success. Exits `1` on failure (e.g. missing migrations, read-only disk, or invalid driver configuration).
+
+---
+
+## 5. Web Server (Nginx & PHP-FPM) Configuration
 
 ### Nginx Location Block
 For `/uploads/sessions/*/files/*`, configure specific buffering, timeout, and upload body limits:
@@ -127,7 +145,7 @@ request_terminate_timeout = 180s
 
 ---
 
-## 5. Rollback Procedure
+## 6. Rollback Procedure
 
 The rollout is completely reversible and requires zero code deployment to roll back.
 

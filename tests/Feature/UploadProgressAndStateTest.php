@@ -19,6 +19,12 @@ use Tests\TestCase;
 
 class UploadProgressAndStateTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['uploads.drivers.heic_to_pdf' => 'livewire']);
+    }
+
     public function test_upload_progress_component_is_rendered_with_event_listeners(): void
     {
         Livewire::test(CompressPdfComponent::class)
