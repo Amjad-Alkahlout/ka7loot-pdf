@@ -1,144 +1,186 @@
 import { test, expect } from '@playwright/test';
+import path from 'node:path';
 import { getRealHeicFiles, cleanupTempFiles } from '../e2e/helpers/fixtures.js';
 
-test.describe('Legacy Livewire HEIC Upload Flow', () => {
+test.describe('Legacy Livewire HEIC Upload Flow: 10 Reproduction Runs', () => {
   test.afterEach(() => {
     cleanupTempFiles();
   });
 
-  async function runLegacyUploadTest(browser, runNumber, fileCount) {
+  const allRunResults = [];
+
+  async function executeLegacyRun(browser, runNumber, fileCount) {
     const context = await browser.newContext();
     const page = await context.newPage();
 
-    const consoleLogs = [];
-    page.on('console', (msg) => {
-      consoleLogs.push(`[${msg.type()}] ${msg.text()}`);
-    });
+    let currentInFlight = 0;
+    let maxInFlight = 0;
+    const reqStartTimes = new Map();
+    const uploadFileDurations = [];
+    let livewireUpdateCount = 0;
+    let heicPreviewCount = 0;
 
-    const networkRequests = [];
     page.on('request', (req) => {
+      currentInFlight++;
+      if (currentInFlight > maxInFlight) {
+        maxInFlight = currentInFlight;
+      }
+      reqStartTimes.set(req, Date.now());
+
       const url = req.url();
-      if (url.includes('livewire') || url.includes('heic')) {
-        networkRequests.push({
-          type: 'request',
-          method: req.method(),
-          url,
-          postData: req.postData(),
-          timestamp: Date.now(),
-        });
+      if (url.includes('/livewire/update')) {
+        livewireUpdateCount++;
+      }
+      if (url.includes('preview') || url.includes('/thumbnail') || url.startsWith('blob:')) {
+        heicPreviewCount++;
       }
     });
 
-    page.on('response', (res) => {
-      const url = res.url();
-      if (url.includes('livewire') || url.includes('heic')) {
-        networkRequests.push({
-          type: 'response',
-          method: res.request().method(),
-          url,
-          status: res.status(),
-          timestamp: Date.now(),
-        });
+    const onRequestFinished = (req) => {
+      currentInFlight = Math.max(0, currentInFlight - 1);
+      const start = reqStartTimes.get(req);
+      if (start) {
+        const dur = Date.now() - start;
+        if (req.url().includes('/livewire/upload-file')) {
+          uploadFileDurations.push(dur);
+        }
       }
-    });
+    };
 
-    const files = getRealHeicFiles(fileCount, `real_leg_${runNumber}_${fileCount}`);
+    page.on('requestfinished', onRequestFinished);
+    page.on('requestfailed', onRequestFinished);
 
+    const files = getRealHeicFiles(fileCount, `legacy_r${runNumber}_${fileCount}`);
     const startTime = Date.now();
     await page.goto('/heic-to-pdf');
 
     const fileInput = page.locator('input[type="file"]');
     await fileInput.setInputFiles(files);
 
-    // Monitor for completion, error, or stall
-    let outcome = 'unknown';
+    let firstItemSec = null;
+    let lastItemSec = null;
+    let itemsAndErrorSimultaneous = 'no';
     let errorText = 'none';
-    let filesDropped = 'no';
-    let durationSec = 0;
+    let outcome = 'unknown';
+    let itemsDisplayed = 0;
 
-    const timeoutMs = 60000;
-    const checkIntervalMs = 500;
+    const timeoutMs = 120000;
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
-      const galleryItems = await page.locator('[wire\\:key^="heic-file-item-"]').count();
-      const errLocator = page.locator('[x-text="errorMessage"], .text-rose-900, .text-rose-800, .text-rose-700');
-      const hasError = await errLocator.count() > 0;
-      let visibleErrText = '';
-      if (hasError) {
-        for (let i = 0; i < await errLocator.count(); i++) {
-          const t = (await errLocator.nth(i).textContent() || '').trim();
-          if (t && !t.includes('CSRF') && !visibleErrText) {
-            visibleErrText = t;
-          }
+      const currentCount = await page.locator('[wire\\:key^="heic-file-item-"]').count();
+      itemsDisplayed = currentCount;
+
+      if (currentCount > 0 && firstItemSec === null) {
+        firstItemSec = ((Date.now() - startTime) / 1000).toFixed(2);
+      }
+      if (currentCount === fileCount && lastItemSec === null) {
+        lastItemSec = ((Date.now() - startTime) / 1000).toFixed(2);
+      }
+
+      // Check for VISIBLE error in DOM
+      const visibleErrors = await page.evaluate(() => {
+        const els = Array.from(
+          document.querySelectorAll('[x-text="errorMessage"], .text-rose-900, .text-rose-800, .text-rose-700, .bg-rose-50')
+        );
+        return els
+          .filter((el) => (el.offsetWidth > 0 || el.offsetHeight > 0) && el.textContent.trim().length > 0)
+          .map((el) => el.textContent.trim());
+      });
+
+      if (visibleErrors.length > 0) {
+        errorText = visibleErrors.join('; ');
+        if (currentCount > 0) {
+          itemsAndErrorSimultaneous = 'yes';
         }
       }
 
-      if (galleryItems === fileCount) {
-        outcome = 'success';
-        durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
+      // Terminal conditions: all files displayed or explicit error with no in-flight requests
+      if (currentCount === fileCount && currentInFlight === 0) {
+        outcome = errorText === 'none' ? 'success' : 'errored';
         break;
       }
 
-      if (visibleErrText) {
-        const itemErrors = await page.locator('ul.ps-8 li, .text-rose-800 li, .text-rose-700').allTextContents();
-        const detail = itemErrors.length > 0 ? itemErrors.join('; ') : visibleErrText;
-        outcome = detail.toLowerCase().includes('time') || detail.toLowerCase().includes('stall') ? 'stalled' : 'errored';
-        errorText = detail;
-        durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
-        filesDropped = galleryItems === 0 ? 'yes' : 'no';
+      if (errorText !== 'none' && currentInFlight === 0 && Date.now() - startTime > 10000) {
+        outcome = 'errored';
         break;
       }
 
-      await page.waitForTimeout(checkIntervalMs);
+      await page.waitForTimeout(250);
     }
 
     if (outcome === 'unknown') {
-      outcome = 'stalled';
-      durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
-      const galleryItems = await page.locator('[wire\\:key^="heic-file-item-"]').count();
-      filesDropped = galleryItems === 0 ? 'yes' : 'no';
-      errorText = 'Timeout reached without completion or explicit error';
+      if (itemsDisplayed === fileCount) {
+        outcome = 'success';
+      } else if (errorText !== 'none') {
+        outcome = 'errored';
+      } else {
+        outcome = 'stalled';
+        errorText = 'Timeout waiting for items to display';
+      }
     }
 
-    const result = {
+    const totalDurSec = ((Date.now() - startTime) / 1000).toFixed(2);
+    if (firstItemSec === null) firstItemSec = '-';
+    if (lastItemSec === null) lastItemSec = '-';
+
+    const runData = {
       runNumber,
       fileCount,
       outcome,
-      durationSec,
+      totalDurSec,
+      firstItemSec,
+      lastItemSec,
+      itemsDisplayed,
+      itemsAndErrorSimultaneous,
       errorText,
-      filesDropped,
-      networkRequests,
-      consoleLogs,
+      uploadFileCount: uploadFileDurations.length,
+      uploadFileDurationsMs: uploadFileDurations,
+      livewireUpdateCount,
+      heicPreviewCount,
+      maxInFlight,
     };
 
+    allRunResults.push(runData);
+
     console.log(
-      `[Legacy Run ${runNumber}] files=${fileCount} | outcome=${outcome} | duration=${durationSec}s | error="${errorText}" | dropped=${filesDropped}`
+      `[Run ${runNumber}] files=${fileCount} outcome=${outcome} firstItem=${firstItemSec}s lastItem=${lastItemSec}s displayed=${itemsDisplayed}/${fileCount} simultaneousErr=${itemsAndErrorSimultaneous} error="${errorText}" uploadFilesReqs=${uploadFileDurations.length} updateReqs=${livewireUpdateCount} previewReqs=${heicPreviewCount} maxInFlight=${maxInFlight}`
     );
 
-    if (outcome !== 'success') {
-      console.log('--- Stalled/Errored Diagnostics ---');
-      console.log('Console logs:', consoleLogs.slice(-10));
-      console.log('Network summary:', networkRequests.map((r) => `${r.type} ${r.method} ${r.url} -> ${r.status || ''}`));
-    }
-
     await context.close();
-    return result;
+    return runData;
   }
 
+  // Runs 1 to 5: 36 files
   for (let i = 1; i <= 5; i++) {
-    test(`Run ${i} (36 real HEICs)`, async ({ browser }) => {
-      test.setTimeout(90000);
-      const res = await runLegacyUploadTest(browser, i, 36);
+    test(`Run ${i}: 36 files`, async ({ browser }) => {
+      test.setTimeout(180000);
+      const res = await executeLegacyRun(browser, i, 36);
       expect(res.outcome).toBeDefined();
     });
   }
 
+  // Runs 6 to 10: 6 files
   for (let i = 6; i <= 10; i++) {
-    test(`Run ${i} (6 real HEICs)`, async ({ browser }) => {
-      test.setTimeout(60000);
-      const res = await runLegacyUploadTest(browser, i, 6);
+    test(`Run ${i}: 6 files`, async ({ browser }) => {
+      test.setTimeout(120000);
+      const res = await executeLegacyRun(browser, i, 6);
       expect(res.outcome).toBeDefined();
     });
   }
+
+  test.afterAll(() => {
+    console.log('\n========================================');
+    console.log('=== LEGACY LIVEWIRE FLOW 10 RUNS TABLE ===');
+    console.log('========================================');
+    console.log(
+      'Run # | Files | Outcome | 1st Item (s) | Last Item (s) | Items Displayed | Items+Err Simult. | Error Text | upload-file reqs (durations ms) | update reqs | preview reqs | max in-flight'
+    );
+    for (const r of allRunResults) {
+      const durStr = r.uploadFileDurationsMs.length > 0 ? `[${r.uploadFileDurationsMs.join(', ')}]` : '[]';
+      console.log(
+        `${r.runNumber} | ${r.fileCount} | ${r.outcome} | ${r.firstItemSec} | ${r.lastItemSec} | ${r.itemsDisplayed}/${r.fileCount} | ${r.itemsAndErrorSimultaneous} | ${r.errorText} | ${r.uploadFileCount} ${durStr} | ${r.livewireUpdateCount} | ${r.heicPreviewCount} | ${r.maxInFlight}`
+      );
+    }
+  });
 });
