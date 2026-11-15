@@ -219,3 +219,60 @@ Route::prefix('uploads')
             Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
         });
     });
+
+// Gated Dev Upload Harness
+if (app()->environment('local') && config('uploads.harness_enabled')) {
+    Route::prefix('dev/upload-harness')->group(function () {
+        Route::get('/', function () {
+            return view('dev.upload-harness');
+        })->name('dev.upload-harness');
+
+        Route::get('/harness.js', function () {
+            return response()->file(resource_path('js/uploads/harness.js'), [
+                'Content-Type' => 'application/javascript',
+            ]);
+        })->name('dev.upload-harness.js');
+
+        Route::get('/upload-queue.js', function () {
+            return response()->file(resource_path('js/uploads/upload-queue.js'), [
+                'Content-Type' => 'application/javascript',
+            ]);
+        })->name('dev.upload-harness.queue-js');
+
+        Route::get('/state/{session}', function ($sessionId) {
+            $session = \App\Models\UploadSession::with('files')->where('id', $sessionId)->first();
+            if (! $session) {
+                return response()->json(['error' => 'not_found'], 404);
+            }
+
+            return response()->json([
+                'session' => [
+                    'id' => $session->id,
+                    'status' => $session->status,
+                    'tool' => $session->tool,
+                    'expires_at' => $session->expires_at?->toISOString(),
+                ],
+                'files' => $session->files->map(fn ($f) => [
+                    'id' => $f->id,
+                    'client_file_id' => $f->client_file_id,
+                    'original_name' => $f->original_name,
+                    'size' => $f->stored_size ?? $f->declared_size,
+                    'status' => $f->status,
+                    'error_code' => $f->error_code,
+                    'thumb_status' => $f->thumb_status,
+                ]),
+            ]);
+        })->name('dev.upload-harness.state');
+
+        Route::post('/expire/{session}', function ($sessionId) {
+            $session = \App\Models\UploadSession::where('id', $sessionId)->first();
+            if (! $session) {
+                return response()->json(['error' => 'not_found'], 404);
+            }
+
+            $session->update(['expires_at' => now()->subSeconds(5)]);
+
+            return response()->json(['success' => true, 'expires_at' => $session->expires_at?->toISOString()]);
+        })->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class, \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])->name('dev.upload-harness.expire');
+    });
+}

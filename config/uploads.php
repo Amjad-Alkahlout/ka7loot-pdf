@@ -22,6 +22,7 @@ return [
     'part_ttl_minutes' => (int) env('UPLOADS_PART_TTL_MINUTES', 30),
     'orphan_grace_minutes' => (int) env('UPLOADS_ORPHAN_GRACE_MINUTES', 60),
     'uploading_stale_seconds' => (int) env('UPLOADS_UPLOADING_STALE_SECONDS', 180),
+    'harness_enabled' => (bool) env('UPLOADS_HARNESS', false),
 
     /*
     |--------------------------------------------------------------------------
