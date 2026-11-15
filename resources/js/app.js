@@ -7,6 +7,7 @@ import { pdfEditorPreview, computeEffectiveFontSize, isRtlText } from './edit-pd
 import { previewUrlManager, getPreviewUrl, revokePreviewUrl, revokeAllPreviewUrls, canPreviewLocally } from './preview-url-manager';
 import { registerSortableDirective } from './sortable-directive';
 import { pdfProgressivePreview, pdfInspectModal } from './pdf-progressive-preview';
+import { registerApiUploader } from './uploads/upload-queue-alpine';
 
 window.fileUploadHandler = fileUploadHandler;
 window.pdfDrawSignature = pdfDrawSignature;
@@ -216,6 +217,7 @@ const initAlpinePlugins = (Alpine) => {
     Alpine.data('pdfProgressivePreview', pdfProgressivePreview);
     Alpine.data('pdfInspectModal', pdfInspectModal);
     registerSortableDirective(Alpine);
+    registerApiUploader(Alpine);
 
 };
 
