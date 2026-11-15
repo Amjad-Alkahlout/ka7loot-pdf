@@ -28,3 +28,5 @@ Homestead.json
 Homestead.yaml
 Thumbs.db
 /tests/Fixtures/background-removal/real-trs-signature.png
+test-results/
+playwright-report/

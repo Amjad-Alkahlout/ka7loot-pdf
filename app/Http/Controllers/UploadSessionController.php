@@ -91,6 +91,13 @@ class UploadSessionController extends Controller
             ], 404);
         }
 
+        if ($session->isExpired()) {
+            return response()->json([
+                'error_code' => 'session_expired',
+                'message' => 'Upload session has expired.',
+            ], 410);
+        }
+
         $this->sessionService->touch($session);
 
         $files = UploadFile::where('upload_session_id', $session->id)->get();

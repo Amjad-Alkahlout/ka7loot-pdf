@@ -113,98 +113,78 @@ queue.subscribe((snap) => {
     : 0;
   progressFill.style.width = `${pct}%`;
 
-  // Render items
-  fileList.innerHTML = '';
+  // Update existing items in place or add new ones
+  const existingLiMap = new Map();
+  for (const li of Array.from(fileList.children)) {
+    if (li.dataset.id) existingLiMap.set(li.dataset.id, li);
+  }
+
+  // Remove items no longer in snap
+  const currentIds = new Set(snap.items.map((i) => i.id));
+  for (const [id, li] of existingLiMap.entries()) {
+    if (!currentIds.has(id)) {
+      li.remove();
+      existingLiMap.delete(id);
+    }
+  }
+
   for (const item of snap.items) {
-    const li = document.createElement('li');
-    li.className = 'file-item';
-    li.dataset.testid = 'file-item';
-    li.dataset.clientFid = item.clientFileId;
-    li.dataset.id = item.id;
+    let li = existingLiMap.get(item.id);
+    if (!li) {
+      li = document.createElement('li');
+      li.className = 'file-item';
+      li.dataset.testid = 'file-item';
+      li.dataset.clientFid = item.clientFileId;
+      li.dataset.id = item.id;
 
-    // Left info (name, thumb)
-    const leftDiv = document.createElement('div');
-    leftDiv.style.display = 'flex';
-    leftDiv.style.alignItems = 'center';
-    leftDiv.style.gap = '10px';
+      li.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <div class="thumb-slot"></div>
+          <div>
+            <div style="font-weight: 500;" class="item-name">${item.name}</div>
+            <div style="font-size: 12px; color: #64748b;" class="item-size">${(item.size / 1024).toFixed(1)} KB</div>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;" class="actions-slot">
+          <span class="state-badge" data-testid="item-state"></span>
+          <span class="item-error" data-testid="item-error" style="color: #dc2626; font-size: 12px;"></span>
+          <button class="danger btn-cancel-item" data-testid="btn-cancel-item" style="padding: 4px 8px; font-size: 12px;">Cancel</button>
+          <button class="btn-retry-item" data-testid="btn-retry-item" style="padding: 4px 8px; font-size: 12px; display: none;">Retry</button>
+          <button class="secondary btn-remove-item" data-testid="btn-remove-item" style="padding: 4px 8px; font-size: 12px; display: none;">Remove</button>
+        </div>
+      `;
 
-    if (item.thumbUrl) {
+      li.querySelector('[data-testid="btn-cancel-item"]').addEventListener('click', () => queue.cancel(item.id));
+      li.querySelector('[data-testid="btn-retry-item"]').addEventListener('click', () => queue.retry(item.id));
+      li.querySelector('[data-testid="btn-remove-item"]').addEventListener('click', () => queue.remove(item.id));
+
+      fileList.appendChild(li);
+    }
+
+    // Update existing elements in-place without detaching
+    const badge = li.querySelector('[data-testid="item-state"]');
+    badge.className = `state-badge state-${item.state}`;
+    badge.textContent = item.state + (item.phase ? ` (${item.phase})` : '');
+
+    const err = li.querySelector('[data-testid="item-error"]');
+    err.textContent = item.errorCode || '';
+
+    const cancelBtn = li.querySelector('[data-testid="btn-cancel-item"]');
+    const retryBtn = li.querySelector('[data-testid="btn-retry-item"]');
+    const removeBtn = li.querySelector('[data-testid="btn-remove-item"]');
+
+    cancelBtn.style.display = (item.state === 'uploading' || item.state === 'queued') ? 'inline-block' : 'none';
+    retryBtn.style.display = (item.state === 'failed_retryable' || item.state === 'cancelled') ? 'inline-block' : 'none';
+    removeBtn.style.display = item.state === 'stored' ? 'inline-block' : 'none';
+
+    // Thumbnail
+    const thumbSlot = li.querySelector('.thumb-slot');
+    if (item.thumbUrl && !thumbSlot.querySelector('img')) {
       const img = document.createElement('img');
       img.src = item.thumbUrl;
       img.className = 'thumb-img';
       img.dataset.testid = 'item-thumb';
-      leftDiv.appendChild(img);
+      thumbSlot.appendChild(img);
     }
-
-    const infoDiv = document.createElement('div');
-    const nameSpan = document.createElement('div');
-    nameSpan.style.fontWeight = '500';
-    nameSpan.textContent = item.name;
-    infoDiv.appendChild(nameSpan);
-
-    const sizeSpan = document.createElement('div');
-    sizeSpan.style.fontSize = '12px';
-    sizeSpan.style.color = '#64748b';
-    sizeSpan.textContent = `${(item.size / 1024).toFixed(1)} KB`;
-    infoDiv.appendChild(sizeSpan);
-
-    leftDiv.appendChild(infoDiv);
-    li.appendChild(leftDiv);
-
-    // Right status & actions
-    const rightDiv = document.createElement('div');
-    rightDiv.style.display = 'flex';
-    rightDiv.style.alignItems = 'center';
-    rightDiv.style.gap = '10px';
-
-    const badge = document.createElement('span');
-    badge.className = `state-badge state-${item.state}`;
-    badge.dataset.testid = 'item-state';
-    badge.textContent = item.state + (item.phase ? ` (${item.phase})` : '');
-    rightDiv.appendChild(badge);
-
-    if (item.errorCode) {
-      const err = document.createElement('span');
-      err.style.color = '#dc2626';
-      err.style.fontSize = '12px';
-      err.dataset.testid = 'item-error';
-      err.textContent = item.errorCode;
-      rightDiv.appendChild(err);
-    }
-
-    if (item.state === 'uploading' || item.state === 'queued') {
-      const cancelBtn = document.createElement('button');
-      cancelBtn.className = 'danger';
-      cancelBtn.style.padding = '4px 8px';
-      cancelBtn.style.fontSize = '12px';
-      cancelBtn.dataset.testid = 'btn-cancel-item';
-      cancelBtn.textContent = 'Cancel';
-      cancelBtn.addEventListener('click', () => queue.cancel(item.id));
-      rightDiv.appendChild(cancelBtn);
-    }
-
-    if (item.state === 'failed_retryable' || item.state === 'cancelled') {
-      const retryBtn = document.createElement('button');
-      retryBtn.style.padding = '4px 8px';
-      retryBtn.style.fontSize = '12px';
-      retryBtn.dataset.testid = 'btn-retry-item';
-      retryBtn.textContent = 'Retry';
-      retryBtn.addEventListener('click', () => queue.retry(item.id));
-      rightDiv.appendChild(retryBtn);
-    }
-
-    if (item.state === 'stored') {
-      const removeBtn = document.createElement('button');
-      removeBtn.className = 'secondary';
-      removeBtn.style.padding = '4px 8px';
-      removeBtn.style.fontSize = '12px';
-      removeBtn.dataset.testid = 'btn-remove-item';
-      removeBtn.textContent = 'Remove';
-      removeBtn.addEventListener('click', () => queue.remove(item.id));
-      rightDiv.appendChild(removeBtn);
-    }
-
-    li.appendChild(rightDiv);
-    fileList.appendChild(li);
   }
 });
