@@ -44,4 +44,8 @@ return [
         ],
     ],
 
+    'clerk' => [
+        'profile_cache_ttl' => (int) env('CLERK_PROFILE_CACHE_TTL', 300),
+    ],
+
 ];

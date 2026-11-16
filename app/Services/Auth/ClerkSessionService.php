@@ -5,6 +5,7 @@ namespace App\Services\Auth;
 use App\Exceptions\InvalidClerkSessionException;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use stdClass;
@@ -47,7 +48,7 @@ class ClerkSessionService
         }
 
         $authorizedParties = config('clerk.authorized_parties', []);
-        if ($authorizedParties !== [] && (! isset($claims->azp) || ! in_array($claims->azp, $authorizedParties, true))) {
+        if ($authorizedParties !== [] && isset($claims->azp) && ! in_array($claims->azp, $authorizedParties, true)) {
             throw new InvalidClerkSessionException('The Clerk session authorized party is invalid.');
         }
 
@@ -82,6 +83,8 @@ class ClerkSessionService
                 ->timeout((int) config('clerk.api_timeout', 10))
                 ->delete(rtrim(config('clerk.api_url'), '/').'/users/'.rawurlencode($clerkId));
 
+            Cache::forget('clerk:profile:'.hash('sha256', $clerkId));
+
             if ($response->status() === 404 || $response->successful()) {
                 return;
             }
@@ -106,12 +109,41 @@ class ClerkSessionService
             throw new InvalidClerkSessionException('Clerk server access is not configured.');
         }
 
+        $ttl = (int) config('services.clerk.profile_cache_ttl', 300);
+        if ($ttl <= 0) {
+            return $this->fetchProfile($clerkId, $secret);
+        }
+
+        $cacheKey = 'clerk:profile:'.hash('sha256', $clerkId);
+
+        return Cache::remember($cacheKey, $ttl, function () use ($clerkId, $secret) {
+            return $this->fetchProfile($clerkId, $secret);
+        });
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function fetchProfile(string $clerkId, string $secret): array
+    {
         try {
-            return Http::withToken($secret)
+            $response = Http::withToken($secret)
                 ->acceptJson()
-                ->get(rtrim(config('clerk.api_url'), '/').'/users/'.rawurlencode($clerkId))
-                ->throw()
-                ->json();
+                ->timeout((int) config('clerk.api_timeout', 10))
+                ->get(rtrim(config('clerk.api_url'), '/').'/users/'.rawurlencode($clerkId));
+
+            if (! $response->successful()) {
+                throw new InvalidClerkSessionException('The Clerk account could not be verified (status '.$response->status().').');
+            }
+
+            $data = $response->json();
+            if (! is_array($data)) {
+                throw new InvalidClerkSessionException('The Clerk account profile is invalid.');
+            }
+
+            return $data;
+        } catch (InvalidClerkSessionException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             throw new InvalidClerkSessionException('The Clerk account could not be verified.', 0, $e);
         }
