@@ -88,9 +88,59 @@ class CleanupExpiredCommand extends Command
         $analyticsCutoff = now()->subDays($retentionDays);
         $deletedUsageCount = ToolUsage::where('created_at', '<', $analyticsCutoff)->delete();
 
-        $this->info("Cleanup completed: {$deletedJobsCount} expired/orphan job directories cleaned, {$deletedSharesCount} temporary shares purged, {$deletedUsageCount} old analytics records purged.");
+        // 5. Prune expired PDF preview cache files older than configured retention
+        $deletedPreviewsCount = $this->cleanPreviewCache();
+
+        $this->info("Cleanup completed: {$deletedJobsCount} expired/orphan job directories cleaned, {$deletedSharesCount} temporary shares purged, {$deletedUsageCount} old analytics records purged, {$deletedPreviewsCount} expired preview cache files pruned.");
 
         return Command::SUCCESS;
+    }
+
+    protected function cleanPreviewCache(): int
+    {
+        $previewCacheRoot = storage_path('app' . DIRECTORY_SEPARATOR . 'pdf-preview-cache');
+        if (! is_dir($previewCacheRoot)) {
+            return 0;
+        }
+
+        $retentionHours = config('fileprocessor.retention.preview_cache_retention_hours', 24);
+        $cutoff = time() - ($retentionHours * 3600);
+        $deletedCount = 0;
+
+        try {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($previewCacheRoot, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+
+            foreach ($iterator as $item) {
+                $path = $item->getRealPath();
+                if (! $path || $item->isLink()) {
+                    continue;
+                }
+
+                if ($item->isFile()) {
+                    if ($item->getMTime() < $cutoff) {
+                        try {
+                            if (@unlink($path)) {
+                                $deletedCount++;
+                            }
+                        } catch (\Throwable $e) {
+                            Log::warning("Failed to delete expired preview cache file {$path}: {$e->getMessage()}");
+                        }
+                    }
+                } elseif ($item->isDir() && $path !== $previewCacheRoot) {
+                    $files = @scandir($path);
+                    if ($files !== false && count($files) <= 2) {
+                        @rmdir($path);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Error traversing preview cache directory {$previewCacheRoot}: {$e->getMessage()}");
+        }
+
+        return $deletedCount;
     }
 
     protected function deleteDirectoryRecursively(string $dir): bool
