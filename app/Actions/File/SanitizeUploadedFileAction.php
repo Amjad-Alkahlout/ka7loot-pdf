@@ -114,10 +114,17 @@ class SanitizeUploadedFileAction
             }
         }
 
-        // 6. Sanitize original filename (strip path separators, null bytes, control characters)
-        $rawName = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
-        $cleanBase = preg_replace('/[^a-zA-Z0-9_\-\s]/', '', $rawName);
-        $cleanBase = trim(substr($cleanBase, 0, 100)) ?: 'document';
+        // 6. Sanitize original filename (strip path separators, null bytes, control characters, bidi overrides)
+        $rawClientName = $file->getClientOriginalName();
+        $rawClientName = basename(str_replace('\\', '/', $rawClientName));
+        $rawClientName = preg_replace('/[\x00-\x1F\x7F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $rawClientName) ?? '';
+
+        $rawName = pathinfo($rawClientName, PATHINFO_FILENAME);
+        $cleanBase = preg_replace('/[^\p{L}\p{N}\s_\-]/u', '', $rawName) ?? '';
+        $cleanBase = preg_replace('/\s+/u', ' ', trim($cleanBase)) ?? '';
+        $cleanBase = mb_substr($cleanBase, 0, 100, 'UTF-8');
+        $cleanBase = trim($cleanBase, " \t\n\r\0\x0B._-");
+        $cleanBase = $cleanBase !== '' ? $cleanBase : 'document';
         $sanitizedOriginalName = $cleanBase . '.' . $clientExt;
 
         // 7. Cryptographically secure random filename for storage

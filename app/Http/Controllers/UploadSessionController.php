@@ -195,7 +195,9 @@ class UploadSessionController extends Controller
 
         $rawFileNameHeader = (string) $request->header('X-File-Name', '');
         $originalName = rawurldecode($rawFileNameHeader);
-        $originalName = trim(str_replace(["\0", "\r", "\n"], '', basename($originalName)));
+        $originalName = basename(str_replace('\\', '/', $originalName));
+        $originalName = preg_replace('/[\x00-\x1F\x7F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $originalName) ?? '';
+        $originalName = trim($originalName);
         if ($originalName === '') {
             return response()->json([
                 'error_code' => 'missing_filename',
