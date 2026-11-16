@@ -81,7 +81,7 @@ export class UploadQueue {
       random: deps.random || (() => Math.random()),
       uuid: deps.uuid || (() => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).substring(2))),
       getCsrf: deps.getCsrf || (() => ''),
-      refreshCsrf: deps.refreshCsrf || (async () => ''),
+      refreshCsrf: deps.refreshCsrf || null,
       storage: deps.storage || null,
       logger: deps.logger || null,
     };
@@ -195,14 +195,17 @@ export class UploadQueue {
   }
 
   getSnapshot() {
-    const items = this.items.map((item) =>
-      Object.freeze({
+    const items = this.items.map((item) => {
+      const bytesSent = item.state === 'stored' ? item.size : item.bytesSent;
+      const progress = item.state === 'stored' ? 100 : (item.size > 0 ? Math.min(100, Math.round((bytesSent / item.size) * 100)) : 0);
+      return Object.freeze({
         id: item.id,
         name: item.name,
         size: item.size,
         state: item.state,
         phase: item.state === 'uploading' ? item.phase : null,
-        bytesSent: item.state === 'stored' ? item.size : item.bytesSent,
+        bytesSent,
+        progress,
         attempt: item.attempt,
         errorCode: item.errorCode,
         serverId: item.serverId,
@@ -210,8 +213,8 @@ export class UploadQueue {
         previewUrl: item.previewUrl || item.thumbUrl,
         thumbStatus: item.thumbStatus || item.previewStatus,
         thumbUrl: item.thumbUrl || item.previewUrl,
-      })
-    );
+      });
+    });
 
     const filesTotal = items.length;
     const filesStored = items.filter((i) => i.state === 'stored').length;
@@ -750,9 +753,15 @@ export class UploadQueue {
           if (!this.csrfRefreshedForSession && typeof this.deps.refreshCsrf === 'function') {
             this.csrfRefreshedForSession = true;
             try {
-              await this.deps.refreshCsrf();
-              const newCsrf = typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null;
-              if (newCsrf) headers['X-XSRF-TOKEN'] = newCsrf;
+              const freshToken = await this.deps.refreshCsrf();
+              const newCsrf = (typeof freshToken === 'string' && freshToken.trim().length > 0)
+                ? freshToken.trim()
+                : (typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null);
+
+              if (!newCsrf) {
+                throw new Error('CSRF refresh yielded empty token');
+              }
+              headers['X-XSRF-TOKEN'] = newCsrf;
               res = await this.deps.fetch(`${this.baseUrl}/sessions`, {
                 method: 'POST',
                 headers,
@@ -924,6 +933,7 @@ export class UploadQueue {
     item.bytesSent = 0;
     const attemptId = this.deps.uuid();
     item.currentAttemptId = attemptId;
+    this.notify();
 
     let authToken = null;
     if (typeof this.deps.getAuthToken === 'function') {
@@ -1058,11 +1068,18 @@ export class UploadQueue {
         this.notify();
         this.schedulePump();
       } else if (status === 419) {
-        if (!item.csrfRefreshed) {
+        if (!item.csrfRefreshed && typeof this.deps.refreshCsrf === 'function') {
           item.csrfRefreshed = true;
           this.deps
             .refreshCsrf()
-            .then(() => {
+            .then((freshToken) => {
+              const token = (typeof freshToken === 'string' && freshToken.trim().length > 0)
+                ? freshToken.trim()
+                : (typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null);
+
+              if (!token) {
+                throw new Error('CSRF refresh yielded empty token');
+              }
               item.state = 'queued';
               item.phase = null;
               this.schedulePump();

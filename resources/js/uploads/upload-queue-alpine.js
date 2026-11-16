@@ -1,9 +1,42 @@
 import { UploadQueue } from './upload-queue.js';
 import { LocalPreviewGenerator } from './local-preview.js';
 
-function getXsrfToken() {
+function getCsrfToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.getAttribute('content')) {
+    return meta.getAttribute('content');
+  }
   const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
   return match ? decodeURIComponent(match[1]) : '';
+}
+
+async function refreshCsrfToken() {
+  try {
+    const res = await fetch('/csrf-token', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`CSRF refresh failed with status ${res.status}`);
+    }
+    const data = await res.json();
+    const token = data.token || '';
+    if (!token) {
+      throw new Error('CSRF refresh yielded empty token');
+    }
+    const metaTag = document.querySelector('meta[name="csrf-token"]');
+    if (metaTag) {
+      metaTag.setAttribute('content', token);
+    }
+    return token;
+  } catch (err) {
+    console.warn('[UploadQueue] CSRF refresh failed:', err);
+    throw err;
+  }
 }
 
 export function registerApiUploader(Alpine) {
@@ -49,10 +82,18 @@ export function registerApiUploader(Alpine) {
           xhrFactory: () => new XMLHttpRequest(),
           fetch: window.fetch.bind(window),
           uuid: () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2)),
-          getCsrf: () => getXsrfToken(),
+          getCsrf: () => getCsrfToken(),
+          refreshCsrf: () => refreshCsrfToken(),
           getAuthToken: async () => {
             try {
-              return window.clerk?.session ? await window.clerk.session.getToken() : null;
+              if (window.clerk?.session) {
+                const tokenPromise = typeof window.__getFreshClerkToken === 'function'
+                  ? window.__getFreshClerkToken(window.clerk.session)
+                  : window.clerk.session.getToken();
+                const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 3000));
+                return await Promise.race([tokenPromise, timeoutPromise]);
+              }
+              return null;
             } catch {
               return null;
             }
@@ -424,25 +465,37 @@ export function registerApiUploader(Alpine) {
 
     startProcessingPoll() {
       this.stopProcessingPoll();
-      this.pollingIntervalId = setInterval(async () => {
+      this.scheduleNextPoll();
+    },
+
+    scheduleNextPoll() {
+      if (!this.isConverting) return;
+      this.pollTimeoutId = setTimeout(async () => {
+        if (!this.isConverting) return;
         try {
-          if (!this.$wire) {
-            this.stopProcessingPoll();
-            return;
-          }
-          await this.$wire.pollJobStatus();
-          const status = this.$wire.jobStatus;
-          if (status === 'completed' || status === 'failed') {
-            this.stopProcessingPoll();
-            this.isConverting = false;
+          if (this.$wire) {
+            await this.$wire.pollJobStatus();
+            const status = this.$wire.jobStatus;
+            if (status === 'completed' || status === 'failed') {
+              this.stopProcessingPoll();
+              this.isConverting = false;
+              return;
+            }
           }
         } catch (err) {
-          console.error('Polling error', err);
+          console.warn('Poll status caught', err);
         }
-      }, 2000);
+        if (this.isConverting) {
+          this.scheduleNextPoll();
+        }
+      }, 2500);
     },
 
     stopProcessingPoll() {
+      if (this.pollTimeoutId) {
+        clearTimeout(this.pollTimeoutId);
+        this.pollTimeoutId = null;
+      }
       if (this.pollingIntervalId) {
         clearInterval(this.pollingIntervalId);
         this.pollingIntervalId = null;

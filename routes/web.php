@@ -204,6 +204,11 @@ Route::post('/s/{token}/revoke', [PublicShareDownloadController::class, 'revoke'
 Route::get('/lang/{locale}', [FileDownloadController::class, 'switchLocale'])
     ->name('locale.switch');
 
+// CSRF Token Refresh Endpoint
+Route::get('/csrf-token', function () {
+    return response()->json(['token' => csrf_token()]);
+})->middleware('web')->name('csrf.token');
+
 // Isolated Upload Module Endpoints
 Route::prefix('uploads')
     ->middleware(['web'])
