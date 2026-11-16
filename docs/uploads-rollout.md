@@ -27,8 +27,10 @@ When a tool driver is set to `livewire`, the tool operates with the existing Liv
 In `.env`:
 
 ```env
-# Enable dedicated API upload driver for HEIC to PDF
+# Enable dedicated API upload driver per tool
 UPLOADS_DRIVER_HEIC_TO_PDF=api
+UPLOADS_DRIVER_JPG_TO_PDF=api
+UPLOADS_DRIVER_MERGE_PDF=api
 
 # Upload Module Settings
 UPLOADS_DISK=local
@@ -150,9 +152,12 @@ request_terminate_timeout = 180s
 The rollout is completely reversible and requires zero code deployment to roll back.
 
 ### Instant Rollback to Livewire Flow:
-1. Update `.env`:
+1. Update `.env` to revert any or all tools to the `livewire` driver:
    ```env
+   # Roll back individual tools as needed, or all together:
    UPLOADS_DRIVER_HEIC_TO_PDF=livewire
+   UPLOADS_DRIVER_JPG_TO_PDF=livewire
+   UPLOADS_DRIVER_MERGE_PDF=livewire
    ```
 2. Clear/reload configuration cache:
    ```bash

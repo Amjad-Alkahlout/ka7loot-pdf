@@ -121,7 +121,7 @@
                     <button type="button"
                             @click="convert()"
                             :disabled="!canConvert || items.length < 2"
-                            :title="items.length < 2 ? '{{ __('validation.min.array', ['attribute' => 'files', 'min' => 2]) }}' : convertDisabledReason"
+                            :title="convertDisabledReason"
                             class="w-full rounded-2xl bg-indigo-600 py-4 px-6 text-base font-bold text-white hover:bg-indigo-700 active:scale-[0.99] disabled:opacity-50 disabled:pointer-events-none transition cursor-pointer shadow-md shadow-indigo-500/10">
                         <span>{{ __('tools.merge_pdf.action') }}</span>
                     </button>
