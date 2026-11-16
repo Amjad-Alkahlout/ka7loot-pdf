@@ -76,12 +76,13 @@ class QueueProcessingFlowTest extends TestCase
 
         $this->assertFalse($isSync, 'Heavy tool should have been queued');
 
-        // Verify the job row in database jobs table has queue = default
-        $queuedJob = DB::table('jobs')->where('queue', config('queue.connections.database.queue'))->first();
-        $this->assertNotNull($queuedJob, 'Job was not pushed to the default database queue');
+        // Verify the job row in database jobs table has queue = heavy
+        $expectedQueue = config('fileprocessor.queues.heavy_queue', 'heavy');
+        $queuedJob = DB::table('jobs')->where('queue', $expectedQueue)->first();
+        $this->assertNotNull($queuedJob, "Job was not pushed to the [{$expectedQueue}] database queue");
 
-        // Run artisan queue:work --once to simulate the real worker consuming the queue
-        $this->artisan('queue:work', ['--once' => true])->assertSuccessful();
+        // Run artisan queue:work --once to simulate the real worker consuming the heavy,default queue
+        $this->artisan('queue:work', ['--queue' => 'heavy,default', '--once' => true])->assertSuccessful();
 
         // Verify job transitioned to completed and output file was generated
         $fileJob->refresh();
