@@ -10,16 +10,62 @@ use App\Models\FileJob;
 use App\Services\File\FileStorageManager;
 use App\Services\Common\SortOrderValidator;
 use App\Services\Pdf\PdfSplitService;
+use App\Livewire\Tools\Concerns\UsesApiUploads;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 class MergePdfComponent extends BaseToolComponent
 {
+    use UsesApiUploads;
+
     /** @var array<\Livewire\Features\SupportFileUploads\TemporaryUploadedFile> */
     public array $uploads = [];
 
     /** @var array<\Livewire\Features\SupportFileUploads\TemporaryUploadedFile> */
     public array $newFiles = [];
+
+    public function mount(): void
+    {
+        $this->restoreActiveJob();
+    }
+
+    protected function getUploadToolKey(): string
+    {
+        return 'merge_pdf';
+    }
+
+    protected function getUploadDriverFlag(): string
+    {
+        return 'uploads.drivers.merge_pdf';
+    }
+
+    protected function getToolType(): ToolType
+    {
+        return ToolType::MERGE_PDF;
+    }
+
+    protected function getUploadDisabledErrorMessage(): string
+    {
+        return 'API upload driver is not enabled for Merge PDF.';
+    }
+
+    protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
+    {
+        if (count($orderedFileIds) < 2) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'files' => ['At least two PDF files are required for merging.'],
+            ]);
+        }
+    }
+
+    protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
+    {
+        return [
+            'files'           => $storedFiles,
+            'output_filename' => 'merged_document.pdf',
+            'ip'              => request()->ip(),
+        ];
+    }
 
     public function updatedUploads(): void
     {
@@ -254,7 +300,11 @@ class MergePdfComponent extends BaseToolComponent
 
     public function render()
     {
-        return view('livewire.tools.merge-pdf-component')
+        $view = config('uploads.drivers.merge_pdf') === 'api'
+            ? 'livewire.tools.merge-pdf-api'
+            : 'livewire.tools.merge-pdf-component';
+
+        return view($view)
             ->layout('layouts.app', [
                 'title'       => __('tools.merge_pdf.title'),
                 'description' => __('tools.merge_pdf.desc'),

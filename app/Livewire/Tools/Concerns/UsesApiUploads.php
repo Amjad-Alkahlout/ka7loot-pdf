@@ -41,8 +41,10 @@ trait UsesApiUploads
 
     /**
      * Validate component options prior to committing the upload session.
+     *
+     * @param array<string> $orderedFileIds
      */
-    protected function validateOptionsBeforeCommit(): void
+    protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
     {
         // Default: no additional options to validate
     }
@@ -138,7 +140,7 @@ trait UsesApiUploads
             return;
         }
 
-        $this->validateOptionsBeforeCommit();
+        $this->validateOptionsBeforeCommit($orderedFileIds);
 
         $this->jobStatus = 'processing';
         $this->statusMessage = __('ui.status_processing');
