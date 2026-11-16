@@ -9,7 +9,7 @@ $env:DB_DATABASE = $DbDatabase
 
 $startInfo = New-Object System.Diagnostics.ProcessStartInfo
 $startInfo.FileName = "php"
-$startInfo.Arguments = "artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600"
+$startInfo.Arguments = "artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600"
 $startInfo.UseShellExecute = $false
 $startInfo.RedirectStandardOutput = $false
 $startInfo.RedirectStandardError = $false

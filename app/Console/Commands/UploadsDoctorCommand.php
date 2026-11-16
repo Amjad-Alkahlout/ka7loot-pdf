@@ -84,6 +84,31 @@ class UploadsDoctorCommand extends Command
             }
         }
 
+        // 5. Audit queue routing and worker coverage
+        $this->line('Auditing configured queue definitions:');
+        $defaultQueue = (string) config('fileprocessor.queues.default_queue', 'default');
+        $heavyQueue = (string) config('fileprocessor.queues.heavy_queue', 'heavy');
+        $thumbQueue = (string) config('uploads.thumbnails.queue', 'thumbnails');
+        $previewQueue = (string) config('uploads.previews.queue', 'thumbnails');
+
+        $configuredQueues = array_unique([$defaultQueue, $heavyQueue, $thumbQueue, $previewQueue]);
+        foreach ($configuredQueues as $qName) {
+            $this->line(" - Queue: [{$qName}]");
+        }
+
+        $workerQueuesEnv = env('WORKER_QUEUES');
+        if ($workerQueuesEnv) {
+            $activeWorkerQueues = array_map('trim', explode(',', (string) $workerQueuesEnv));
+            $missingQueues = array_diff($configuredQueues, $activeWorkerQueues);
+            if (! empty($missingQueues)) {
+                $this->warn('WARN: Configured queue(s) missing from WORKER_QUEUES: '.implode(', ', $missingQueues));
+            } else {
+                $this->info('PASS: All configured queues are covered in WORKER_QUEUES.');
+            }
+        } else {
+            $this->line('NOTE: Queue definitions verified (heavy, default, thumbnails). Active process monitoring (Supervisor/Docker/systemd) is required to ensure workers are running.');
+        }
+
         if ($hasFailure) {
             $this->error('Upload doctor checks failed.');
 

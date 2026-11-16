@@ -47,6 +47,7 @@ return [
         'sync_threshold_pages'   => (int) env('FP_QUEUE_THRESHOLD_PAGES', 5),
         'sync_threshold_size_kb' => (int) env('FP_QUEUE_THRESHOLD_SIZE_KB', 10240), // 10 MB
         'default_queue'          => env('FP_DEFAULT_QUEUE', 'default'),
+        'heavy_queue'            => env('FP_HEAVY_QUEUE', 'heavy'),
     ],
 
     /*

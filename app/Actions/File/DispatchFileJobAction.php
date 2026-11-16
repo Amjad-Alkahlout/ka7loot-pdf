@@ -29,7 +29,9 @@ class DispatchFileJobAction
         $shouldQueue = $isHeavyTool || $isLargeFile || $hasManyPages;
 
         if ($shouldQueue) {
-            $queueName = config('fileprocessor.queues.default_queue', 'default');
+            $queueName = $isHeavyTool
+                ? config('fileprocessor.queues.heavy_queue', 'heavy')
+                : config('fileprocessor.queues.default_queue', 'default');
             ProcessFileJob::dispatch($job->id)->onQueue($queueName);
             return false;
         }

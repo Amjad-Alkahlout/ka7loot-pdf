@@ -55,7 +55,7 @@ services:
     image: ghcr.io/amjad-alkahlout/ka7loot-pdf/app:${IMAGE_TAG:-sha-c6206a0}
     container_name: documorph_worker
     restart: unless-stopped
-    command: php artisan queue:work database --queue=heavy,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
+    command: php artisan queue:work database --queue=heavy,default,thumbnails --sleep=3 --tries=3 --timeout=120 --max-time=3600
     env_file:
       - .env
     environment:
@@ -77,6 +77,35 @@ services:
         limits:
           cpus: "1.0"
           memory: 1024M
+
+  # ============================================================================
+  # Dedicated Thumbnail Worker (Low-latency preview/thumbnail processing)
+  # ============================================================================
+  thumbnail_worker:
+    image: ghcr.io/amjad-alkahlout/ka7loot-pdf/app:${IMAGE_TAG:-sha-c6206a0}
+    container_name: documorph_thumbnail_worker
+    restart: unless-stopped
+    command: php artisan queue:work database --queue=thumbnails,default --sleep=1 --tries=2 --timeout=60 --max-time=3600
+    env_file:
+      - .env
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      QUEUE_CONNECTION: database
+    volumes:
+      - documorph_storage:/var/www/html/storage
+    depends_on:
+      app:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    networks:
+      - documorph_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
 
   # ============================================================================
   # Scheduler (Native Laravel schedule worker for 15-min file pruning)
