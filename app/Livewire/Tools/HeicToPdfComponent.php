@@ -32,6 +32,40 @@ class HeicToPdfComponent extends BaseToolComponent
 
     public float $margin = 10.0;
 
+    public function mount(): void
+    {
+        $this->restoreActiveJob();
+    }
+
+    public function restoreActiveJob(): void
+    {
+        $jobId = session()->get('active_file_job_heic_to_pdf');
+        if (! $jobId) {
+            return;
+        }
+
+        $this->fileJobId = $jobId;
+        $job = $this->findCurrentJob();
+
+        if (! $job || $job->isExpired()) {
+            session()->forget('active_file_job_heic_to_pdf');
+            $this->fileJobId = null;
+            $this->jobStatus = 'empty';
+
+            return;
+        }
+
+        if ($job->status === JobStatus::COMPLETED) {
+            $this->jobStatus = 'completed';
+        } elseif ($job->status === JobStatus::FAILED) {
+            $this->jobStatus = 'failed';
+            $this->errorMessage = __('ui.error_processing_generic');
+        } else {
+            $this->jobStatus = 'processing';
+            $this->statusMessage = __('ui.status_processing');
+        }
+    }
+
     public function updatedNewFiles(): void
     {
         if (! $this->newFiles) {
@@ -182,6 +216,8 @@ class HeicToPdfComponent extends BaseToolComponent
 
     public function resetUpload(): void
     {
+        session()->forget('active_file_job_heic_to_pdf');
+
         if (config('uploads.drivers.heic_to_pdf') === 'api') {
             $this->dispatch('api-uploader-reset');
         }
@@ -191,6 +227,12 @@ class HeicToPdfComponent extends BaseToolComponent
         }
 
         parent::resetUpload();
+    }
+
+    public function resetWorkflow(): void
+    {
+        session()->forget('active_file_job_heic_to_pdf');
+        parent::resetWorkflow();
     }
 
     protected function deleteThumbnailForUpload(mixed $upload): void
@@ -310,9 +352,11 @@ class HeicToPdfComponent extends BaseToolComponent
             ]);
 
             $this->fileJobId = $job->id;
+            session()->put('active_file_job_heic_to_pdf', $job->id);
             $dispatcher->execute($job, (int) round($totalBytes / 1024), count($storedFiles));
             $this->pollJobStatus();
         } catch (\Throwable $e) {
+            session()->forget('active_file_job_heic_to_pdf');
             $this->jobStatus = 'failed';
             $this->errorMessage = $this->reportToolFailure($e);
         }
@@ -408,6 +452,7 @@ class HeicToPdfComponent extends BaseToolComponent
             ]);
 
             $this->fileJobId = $job->id;
+            session()->put('active_file_job_heic_to_pdf', $job->id);
 
             $dispatcher = app(DispatchFileJobAction::class);
             $dispatcher->execute($job, (int) round($totalBytes / 1024), count($storedFiles));
@@ -416,6 +461,8 @@ class HeicToPdfComponent extends BaseToolComponent
 
             $this->pollJobStatus();
         } catch (\Throwable $e) {
+            session()->forget('active_file_job_heic_to_pdf');
+
             if ($jobDirCreated) {
                 try {
                     $storage->deleteJobDirectory($jobId);

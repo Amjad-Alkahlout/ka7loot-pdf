@@ -249,7 +249,7 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
 
         Route::get('/state/{session}', function ($sessionId) {
             $session = UploadSession::with('files')->where('id', $sessionId)->first();
-            if (! $session) {
+            if (!$session) {
                 return response()->json(['error' => 'not_found'], 404);
             }
 
@@ -267,7 +267,7 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
             $orphans = array_values(array_filter($binFiles, function ($bin) use ($dbFileIds) {
                 $fileId = preg_replace('/\.bin$/', '', $bin);
 
-                return ! in_array($fileId, $dbFileIds, true);
+                return !in_array($fileId, $dbFileIds, true);
             }));
 
             return response()->json([
@@ -297,7 +297,7 @@ if (app()->environment('local') && config('uploads.harness_enabled')) {
 
         Route::post('/expire/{session}', function ($sessionId) {
             $session = UploadSession::where('id', $sessionId)->first();
-            if (! $session) {
+            if (!$session) {
                 return response()->json(['error' => 'not_found'], 404);
             }
 

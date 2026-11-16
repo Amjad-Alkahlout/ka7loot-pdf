@@ -123,6 +123,12 @@ export function registerApiUploader(Alpine) {
         });
       }
 
+      // Resume polling if Livewire reports an in-progress processing job
+      if (this.$wire && this.$wire.jobStatus === 'processing') {
+        this.isConverting = true;
+        this.startProcessingPoll();
+      }
+
       // Resume session if stored in sessionStorage
       this.queue.resume().catch((err) => {
         console.warn('Queue resume caught', err);
