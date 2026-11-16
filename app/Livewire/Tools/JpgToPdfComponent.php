@@ -11,10 +11,13 @@ use App\Enums\ToolType;
 use App\Models\FileJob;
 use App\Services\File\FileStorageManager;
 use App\Services\Common\SortOrderValidator;
+use App\Livewire\Tools\Concerns\UsesApiUploads;
 use Illuminate\Support\Str;
 
 class JpgToPdfComponent extends BaseToolComponent
 {
+    use UsesApiUploads;
+
     /** @var array<\Livewire\Features\SupportFileUploads\TemporaryUploadedFile> */
     public array $uploads = [];
 
@@ -23,6 +26,52 @@ class JpgToPdfComponent extends BaseToolComponent
     public string $pageSize = 'a4';
     public string $orientation = 'auto';
     public float $margin = 10.0;
+
+    public function mount(): void
+    {
+        $this->restoreActiveJob();
+    }
+
+    protected function getUploadToolKey(): string
+    {
+        return 'jpg_to_pdf';
+    }
+
+    protected function getUploadDriverFlag(): string
+    {
+        return 'uploads.drivers.jpg_to_pdf';
+    }
+
+    protected function getToolType(): ToolType
+    {
+        return ToolType::JPG_TO_PDF;
+    }
+
+    protected function getUploadDisabledErrorMessage(): string
+    {
+        return 'API upload driver is not enabled for JPG to PDF.';
+    }
+
+    protected function validateOptionsBeforeCommit(): void
+    {
+        $this->validate([
+            'pageSize'    => 'required|in:a4,letter,legal,fit',
+            'orientation' => 'required|in:portrait,landscape,auto',
+            'margin'      => 'required|numeric|min:0|max:50',
+        ]);
+    }
+
+    protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
+    {
+        return [
+            'files'           => $storedFiles,
+            'page_size'       => $this->pageSize,
+            'orientation'     => $this->orientation,
+            'margin'          => $this->margin,
+            'output_filename' => 'images_document.pdf',
+            'ip'              => request()->ip(),
+        ];
+    }
 
     public function updatedUploads(): void
     {
@@ -210,7 +259,11 @@ class JpgToPdfComponent extends BaseToolComponent
 
     public function render()
     {
-        return view('livewire.tools.jpg-to-pdf-component')
+        $view = config('uploads.drivers.jpg_to_pdf') === 'api'
+            ? 'livewire.tools.jpg-to-pdf-api'
+            : 'livewire.tools.jpg-to-pdf-component';
+
+        return view($view)
             ->layout('layouts.app', [
                 'title'       => __('tools.jpg_to_pdf.title'),
                 'description' => __('tools.jpg_to_pdf.desc'),
