@@ -7,6 +7,7 @@ use App\Models\DailyFileQuota;
 use App\Models\FileJob;
 use App\Models\FileQuotaReservation;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -87,6 +88,22 @@ class DailyFileQuotaService
         if ($units > $summary['remaining']) {
             throw new DailyQuotaExceededException($units, $summary['remaining'], $summary['limit']);
         }
+
+        if (! auth()->check() && config('fileprocessor.daily_quota.guest_network_abuse.enabled', true)) {
+            $ip = $this->resolveClientIp();
+            $maxOps = (int) config('fileprocessor.daily_quota.guest_network_abuse.max_operations_per_hour', 100);
+            $key = 'guest_network_abuse:'.$ip;
+
+            if (RateLimiter::tooManyAttempts($key, $maxOps)) {
+                $seconds = RateLimiter::availableIn($key);
+                throw new DailyQuotaExceededException(
+                    $units,
+                    0,
+                    $maxOps,
+                    "Guest network rate limit reached for this network. Please wait {$seconds} seconds or sign in."
+                );
+            }
+        }
     }
 
     public function reserveForJob(FileJob $job): FileQuotaReservation
@@ -102,7 +119,7 @@ class DailyFileQuotaService
             : $this->subject();
         $date = $existing?->usage_date?->toDateString() ?? $this->usageDate();
 
-        return DB::transaction(function () use ($job, $units, $subject, $date, $existing) {
+        $reservation = DB::transaction(function () use ($job, $units, $subject, $date, $existing) {
             if ($existing && $existing->status !== 'released') {
                 return $existing;
             }
@@ -148,6 +165,16 @@ class DailyFileQuotaService
                 'status' => 'reserved',
             ]);
         });
+
+        // Hit network abuse rate limiter only on new reservations for guests (prevents double-counting retries)
+        if ($subject['type'] === 'guest' && ! $existing && config('fileprocessor.daily_quota.guest_network_abuse.enabled', true)) {
+            $ip = $this->resolveClientIp();
+            $key = 'guest_network_abuse:'.$ip;
+            $decay = (int) config('fileprocessor.daily_quota.guest_network_abuse.decay_seconds', 3600);
+            RateLimiter::increment($key, $decay, $units);
+        }
+
+        return $reservation;
     }
 
     public function settle(FileJob $job): void
@@ -270,5 +297,10 @@ class DailyFileQuotaService
             ->where('subject_key', $reservation->subject_key)
             ->lockForUpdate()
             ->firstOrFail();
+    }
+
+    public function resolveClientIp(): string
+    {
+        return request()?->ip() ?? '127.0.0.1';
     }
 }

@@ -10,8 +10,9 @@ class DailyQuotaExceededException extends RuntimeException
         public readonly int $requested,
         public readonly int $remaining,
         public readonly int $limit,
+        ?string $message = null,
     ) {
-        parent::__construct(__('ui.daily_quota_exceeded', [
+        parent::__construct($message ?? __('ui.daily_quota_exceeded', [
             'remaining' => $remaining,
             'limit' => $limit,
         ]));
