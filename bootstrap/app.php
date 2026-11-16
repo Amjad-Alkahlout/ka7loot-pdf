@@ -22,6 +22,10 @@ return Application::configure(basePath: dirname(__DIR__))
             at: explode(',', env('TRUSTED_PROXIES', '127.0.0.1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16'))
         );
 
+        $middleware->encryptCookies(except: [
+            '__session',
+        ]);
+
         $middleware->web(append: [
             SetLocaleMiddleware::class,
             ResolveClerkUser::class,

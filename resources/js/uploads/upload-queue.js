@@ -846,6 +846,15 @@ export class UploadQueue {
         this.sessionError = null;
 
         if (data.limits) {
+          if (typeof data.limits.max_files === 'number') {
+            this.profile.maxFiles = data.limits.max_files;
+          }
+          if (typeof data.limits.max_total_bytes === 'number') {
+            this.profile.maxTotalBytes = data.limits.max_total_bytes;
+          }
+          if (typeof data.limits.max_file_bytes === 'number') {
+            this.profile.maxFileBytes = data.limits.max_file_bytes;
+          }
           if (typeof data.limits.thumbnail_poll_timeout_seconds === 'number') {
             this.pollTimeoutSeconds = data.limits.thumbnail_poll_timeout_seconds;
           }
@@ -905,7 +914,7 @@ export class UploadQueue {
   }
 
 
-  startUpload(item) {
+  async startUpload(item) {
     if (item.state !== 'queued' || this.isDestroyed || !this.sessionId) return;
 
     item.state = 'uploading';
@@ -915,6 +924,17 @@ export class UploadQueue {
     item.bytesSent = 0;
     const attemptId = this.deps.uuid();
     item.currentAttemptId = attemptId;
+
+    let authToken = null;
+    if (typeof this.deps.getAuthToken === 'function') {
+      try {
+        authToken = await this.deps.getAuthToken();
+      } catch (_) {}
+    }
+
+    if (item.currentAttemptId !== attemptId || item.state !== 'uploading' || this.isDestroyed) {
+      return;
+    }
 
     const xhr = this.deps.xhrFactory();
     item.inFlightXhr = xhr;
@@ -929,6 +949,9 @@ export class UploadQueue {
     const csrf = this.deps.getCsrf();
     if (csrf) {
       xhr.setRequestHeader('X-XSRF-TOKEN', csrf);
+    }
+    if (authToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
     }
 
     const resetSendTimer = () => {

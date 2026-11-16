@@ -50,6 +50,13 @@ export function registerApiUploader(Alpine) {
           fetch: window.fetch.bind(window),
           uuid: () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2)),
           getCsrf: () => getXsrfToken(),
+          getAuthToken: async () => {
+            try {
+              return window.clerk?.session ? await window.clerk.session.getToken() : null;
+            } catch {
+              return null;
+            }
+          },
           storage: window.sessionStorage,
         },
       });

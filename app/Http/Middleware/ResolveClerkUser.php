@@ -57,9 +57,7 @@ class ResolveClerkUser
         } catch (InvalidClerkSessionException $e) {
             Log::notice('Clerk session rejected.', ['reason' => $e->getMessage()]);
 
-            if ($required) {
-                return $this->unauthenticated($request);
-            }
+            return $this->unauthenticated($request);
         }
 
         return $next($request);

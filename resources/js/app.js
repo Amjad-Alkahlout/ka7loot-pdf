@@ -170,8 +170,9 @@ if (clerkConfig.publishableKey) {
         };
 
         let syncInProgress = false;
-        clerk.addListener(async ({ user }) => {
-            if (!user || !clerk.session || controls?.dataset.authenticated === 'true' || syncInProgress) {
+        const triggerSyncIfNecessary = async (user) => {
+            const isServerAuthenticated = controls?.dataset.authenticated === 'true';
+            if (!user || !clerk.session || isServerAuthenticated || syncInProgress) {
                 return;
             }
 
@@ -190,6 +191,35 @@ if (clerkConfig.publishableKey) {
             } finally {
                 syncInProgress = false;
             }
+        };
+
+        if (clerk.user && clerk.session) {
+            triggerSyncIfNecessary(clerk.user);
+        }
+
+        clerk.addListener(async ({ user }) => {
+            const isServerAuthenticated = controls?.dataset.authenticated === 'true';
+            if (!user && isServerAuthenticated && !syncInProgress) {
+                syncInProgress = true;
+                try {
+                    await nativeFetch(clerkConfig.logoutUrl, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRF-TOKEN': clerkConfig.csrfToken,
+                            'Accept': 'application/json',
+                        },
+                        credentials: 'same-origin',
+                    });
+                    window.location.reload();
+                } catch (e) {
+                    console.error('Failed to sync logout with backend', e);
+                } finally {
+                    syncInProgress = false;
+                }
+                return;
+            }
+
+            await triggerSyncIfNecessary(user);
         });
 
         document.querySelectorAll('[data-clerk-sign-in]').forEach((button) => {

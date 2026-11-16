@@ -43,6 +43,7 @@ test.describe('A2: Reorder A,B,C -> C,B,A, Render with pdftoppm and Compare Page
     expect(hashB).not.toBe(hashC);
 
     // --- RUN 2: C, B, A (reversed order) ---
+    await page.context().clearCookies();
     await page.evaluate(() => sessionStorage.clear());
     await page.goto('/heic-to-pdf');
     await page.locator('input[type="file"]').first().setInputFiles(files);

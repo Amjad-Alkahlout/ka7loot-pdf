@@ -41,6 +41,7 @@ test.describe('B1: Session creation failure recovery', () => {
     });
 
     await page.goto('/heic-to-pdf');
+    await page.waitForFunction(() => Boolean(window.__uploadQueue));
 
     // Select files
     const fileInput = page.locator('input[type="file"]').first();
@@ -118,6 +119,7 @@ test.describe('B1: Session creation failure recovery', () => {
     });
 
     await page.goto('/heic-to-pdf');
+    await page.waitForFunction(() => Boolean(window.__uploadQueue));
 
     // Select files
     const fileInput = page.locator('input[type="file"]').first();

@@ -38,3 +38,38 @@ export async function downloadResultPdf(page, outDir) {
   await download.saveAs(targetPath);
   return targetPath;
 }
+
+export function getPdfPageSizes(pdfPath, totalPages = null) {
+  const count = totalPages || getPdfPageCount(pdfPath);
+  const out = execSync(`pdfinfo -f 1 -l ${count} "${pdfPath}"`, { encoding: 'utf8' });
+  const regex = /Page\s+(\d+)\s+size:\s+([\d.]+)\s*x\s*([\d.]+)\s*pts/gi;
+  const sizes = [];
+  let m;
+  while ((m = regex.exec(out)) !== null) {
+    sizes.push({
+      page: parseInt(m[1], 10),
+      width: Math.round(parseFloat(m[2])),
+      height: Math.round(parseFloat(m[3])),
+    });
+  }
+  return sizes;
+}
+
+export function generateImages(targetDir, count = 6, prefix = 'img') {
+  const scriptPath = path.resolve('tests/e2e-app/helpers/generate-fixtures.php');
+  const res = execSync(`php "${scriptPath}" make-images "${targetDir}" ${count} "${prefix}"`, { encoding: 'utf8' });
+  return JSON.parse(res);
+}
+
+export function generateSizedPdfs(targetDir, count = 5, prefix = 'sized') {
+  const scriptPath = path.resolve('tests/e2e-app/helpers/generate-fixtures.php');
+  const res = execSync(`php "${scriptPath}" make-sized-pdfs "${targetDir}" ${count} "${prefix}"`, { encoding: 'utf8' });
+  return JSON.parse(res);
+}
+
+export function generateLargePdf(targetFile, sizeBytes = 41943040) {
+  const scriptPath = path.resolve('tests/e2e-app/helpers/generate-fixtures.php');
+  const res = execSync(`php "${scriptPath}" make-large-pdf "${targetFile}" ${sizeBytes}`, { encoding: 'utf8' });
+  return JSON.parse(res);
+}
+

@@ -10,8 +10,12 @@ const isLegacyRequested = Boolean(process.env.PW_ENABLE_LEGACY);
 
 if (process.argv.some((arg) => arg.includes('app-api'))) {
   process.env.UPLOADS_DRIVER_HEIC_TO_PDF = 'api';
+  process.env.UPLOADS_DRIVER_JPG_TO_PDF = 'api';
+  process.env.UPLOADS_DRIVER_MERGE_PDF = 'api';
 } else if (process.argv.some((arg) => arg.includes('app-legacy'))) {
   process.env.UPLOADS_DRIVER_HEIC_TO_PDF = 'livewire';
+  process.env.UPLOADS_DRIVER_JPG_TO_PDF = 'livewire';
+  process.env.UPLOADS_DRIVER_MERGE_PDF = 'livewire';
 }
 
 export default defineConfig({
@@ -49,7 +53,7 @@ export default defineConfig({
       name: 'app-api',
       use: { ...devices['Desktop Chrome'] },
       testDir: './tests/e2e-app',
-      testMatch: /[ab][1-9].*\.spec\.js/,
+      testMatch: /[abcms][1-9].*\.spec\.js/,
       testIgnore: ['**/a10-*.spec.js'],
     },
     {
