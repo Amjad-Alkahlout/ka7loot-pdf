@@ -693,46 +693,83 @@ class ProcessFileJob implements ShouldQueue
             $quota->settle($job);
 
             $this->releaseLockSafely($lock);
-            Log::info("ProcessFileJob: Successfully completed job {$job->id} in {$durationMs}ms.");
         } catch (Throwable $e) {
             $durationMs = (int) round((hrtime(true) - $startTime) / 1e6);
+            $this->releaseLockSafely($lock);
+
             Log::error("ProcessFileJob: Failed execution for job {$this->fileJobId}: {$e->getMessage()}", [
                 'trace' => $e->getTraceAsString(),
             ]);
 
+            $isSync = ! $this->job || $this->job instanceof \Illuminate\Queue\Jobs\SyncJob;
+            $maxTries = $this->job?->maxTries() ?? $this->tries;
+            $attempts = $this->attempts();
+            $isFinalAttempt = $isSync || ($maxTries > 0 && $attempts >= $maxTries);
+
             $job = FileJob::find($this->fileJobId);
-            if ($job) {
-                $quota = app(DailyFileQuotaService::class);
-                $quota->release($job);
-                $metadata = $job->input_metadata ?? [];
-                $ipHash = $metadata['ip_hash'] ?? hash(
-                    'sha256',
-                    (string) ($metadata['ip'] ?? '127.0.0.1') . config('app.key')
-                );
-                unset($metadata['ip']);
-                $metadata['ip_hash'] = $ipHash;
-
-                $job->update([
-                    'status' => JobStatus::FAILED,
-                    'processing_finished_at' => now(),
-                    'duration_ms' => $durationMs,
-                    'error_message' => __('ui.error_processing_generic'),
-                    'input_metadata' => $metadata,
-                ]);
-
-                ToolUsage::logWithIpHash(
-                    toolType: $job->tool_type->value,
-                    ipHash: $ipHash,
-                    successful: false,
-                    bytes: 0,
-                    durationMs: $durationMs,
-                    fileJobId: $job->id
-                );
+            if ($isFinalAttempt && $job) {
+                $this->markJobFailed($job, $e, $durationMs);
+            } elseif ($job) {
+                Log::warning("ProcessFileJob: Attempt {$attempts}/{$maxTries} failed for job {$this->fileJobId}. Will retry: {$e->getMessage()}");
             }
 
-            $this->releaseLockSafely($lock);
             throw $e;
         }
+    }
+
+    /**
+     * Handle job failure when all attempts have been exhausted or worker marked as failed.
+     */
+    public function failed(?Throwable $e = null): void
+    {
+        $job = FileJob::find($this->fileJobId);
+        if ($job) {
+            $this->markJobFailed($job, $e ?? new \RuntimeException('Job failed permanently.'));
+        }
+    }
+
+    /**
+     * Mark the FileJob record as failed and release quota idempotently.
+     */
+    protected function markJobFailed(FileJob $job, Throwable $e, int $durationMs = 0): void
+    {
+        if ($job->status === JobStatus::COMPLETED) {
+            return;
+        }
+
+        if ($job->status === JobStatus::FAILED) {
+            app(DailyFileQuotaService::class)->release($job);
+
+            return;
+        }
+
+        $quota = app(DailyFileQuotaService::class);
+        $quota->release($job);
+
+        $metadata = $job->input_metadata ?? [];
+        $ipHash = $metadata['ip_hash'] ?? hash(
+            'sha256',
+            (string) ($metadata['ip'] ?? '127.0.0.1') . config('app.key')
+        );
+        unset($metadata['ip']);
+        $metadata['ip_hash'] = $ipHash;
+
+        $job->update([
+            'status' => JobStatus::FAILED,
+            'processing_finished_at' => now(),
+            'duration_ms' => $durationMs > 0 ? $durationMs : ($job->duration_ms ?? 0),
+            'error_message' => __('ui.error_processing_generic'),
+            'input_metadata' => $metadata,
+        ]);
+
+        ToolUsage::logWithIpHash(
+            toolType: $job->tool_type->value,
+            ipHash: $ipHash,
+            successful: false,
+            bytes: 0,
+            durationMs: $durationMs > 0 ? $durationMs : ($job->duration_ms ?? 0),
+            fileJobId: $job->id
+        );
     }
 
     protected function releaseLockSafely(?Lock $lock): void
