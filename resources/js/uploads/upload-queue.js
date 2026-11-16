@@ -13,7 +13,7 @@ const DEFAULT_PROFILES = {
     previewsEnabled: true,
   },
   jpg_to_pdf: {
-    allowedExtensions: ['jpg', 'jpeg'],
+    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
     maxFileBytes: 25 * 1024 * 1024,
     maxTotalBytes: 100 * 1024 * 1024,
     maxFiles: 50,
@@ -263,6 +263,11 @@ export class UploadQueue {
         phase,
       }),
     });
+  }
+
+  getItemFile(id) {
+    const item = this.items.find((i) => i.id === id || i.clientFileId === id);
+    return item ? item.file : null;
   }
 
   // --- Public Queue Operations ---

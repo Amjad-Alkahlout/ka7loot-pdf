@@ -1,4 +1,5 @@
 import { UploadQueue } from './upload-queue.js';
+import { LocalPreviewGenerator } from './local-preview.js';
 
 function getXsrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
@@ -8,6 +9,11 @@ function getXsrfToken() {
 export function registerApiUploader(Alpine) {
   Alpine.data('apiUploader', (config = {}) => ({
     tool: config.tool || 'heic_to_pdf',
+    accept: config.accept || '.heic,.heif',
+    maxFiles: config.maxFiles || 50,
+    maxFileBytes: config.maxFileBytes || null,
+    previews: config.previews || 'server',
+    localPreviewGen: null,
     queue: null,
     items: [],
     aggregate: {
@@ -98,6 +104,25 @@ export function registerApiUploader(Alpine) {
         this.thumbnailsIdle = true;
       });
 
+      if (this.previews === 'local') {
+        this.localPreviewGen = new LocalPreviewGenerator({
+          concurrency: 2,
+          resizeWidth: 320,
+          quality: 0.75,
+          onPreviewReady: (id, url) => {
+            const item = this.items.find((i) => i.id === id || i.clientFileId === id);
+            if (item) {
+              item.previewUrl = url;
+            }
+          },
+          onPreviewFailed: (id) => {
+            const item = this.items.find((i) => i.id === id || i.clientFileId === id);
+            if (item) {
+              item.previewUrl = null;
+            }
+          },
+        });
+      }
 
       // Handle beforeunload: confirm only while uploading or finalizing
       window.addEventListener('beforeunload', (e) => {
@@ -138,7 +163,21 @@ export function registerApiUploader(Alpine) {
     applySnapshot(snapshot) {
       if (!snapshot || this.isConverting) return;
       this.items = snapshot.items
-        ? snapshot.items.filter((i) => i.state !== 'cancelled').map((i) => ({ ...i }))
+        ? snapshot.items.filter((i) => i.state !== 'cancelled').map((i) => {
+            const copy = { ...i };
+            if (this.previews === 'local' && this.localPreviewGen) {
+              const localUrl = this.localPreviewGen.getUrl(i.id);
+              if (localUrl) {
+                copy.previewUrl = localUrl;
+              } else if (!this.localPreviewGen.urls.has(i.id)) {
+                const file = this.queue ? this.queue.getItemFile(i.id) : null;
+                if (file) {
+                  this.localPreviewGen.enqueue({ id: i.id, file });
+                }
+              }
+            }
+            return copy;
+          })
         : [];
       this.aggregate = snapshot.aggregate ? { ...snapshot.aggregate } : this.aggregate;
       if (this.queue && this.queue.sessionFailed) {
@@ -292,6 +331,9 @@ export function registerApiUploader(Alpine) {
     },
 
     remove(id) {
+      if (this.localPreviewGen) {
+        this.localPreviewGen.revoke(id);
+      }
       this.queue.remove(id);
     },
 
@@ -333,6 +375,9 @@ export function registerApiUploader(Alpine) {
     },
 
     cancelAll() {
+      if (this.localPreviewGen) {
+        this.localPreviewGen.destroy();
+      }
       this.stopProcessingPoll();
       this.isConverting = false;
       if (this.queue) {
@@ -398,6 +443,9 @@ export function registerApiUploader(Alpine) {
     },
 
     destroy() {
+      if (this.localPreviewGen) {
+        this.localPreviewGen.destroy();
+      }
       this.stopProcessingPoll();
       if (this.rafId) {
         cancelAnimationFrame(this.rafId);

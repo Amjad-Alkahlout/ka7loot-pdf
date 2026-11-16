@@ -12,6 +12,7 @@ use App\Services\Common\SortOrderValidator;
 use App\Services\File\FileStorageManager;
 use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
+use App\Livewire\Tools\Concerns\UsesApiUploads;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
@@ -20,6 +21,10 @@ use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 class HeicToPdfComponent extends BaseToolComponent
 {
+    use UsesApiUploads {
+        resetUpload as traitResetUpload;
+    }
+
     /** @var array<TemporaryUploadedFile> */
     public array $uploads = [];
 
@@ -37,33 +42,45 @@ class HeicToPdfComponent extends BaseToolComponent
         $this->restoreActiveJob();
     }
 
-    public function restoreActiveJob(): void
+    protected function getUploadToolKey(): string
     {
-        $jobId = session()->get('active_file_job_heic_to_pdf');
-        if (! $jobId) {
-            return;
-        }
+        return 'heic_to_pdf';
+    }
 
-        $this->fileJobId = $jobId;
-        $job = $this->findCurrentJob();
+    protected function getUploadDriverFlag(): string
+    {
+        return 'uploads.drivers.heic_to_pdf';
+    }
 
-        if (! $job || $job->isExpired()) {
-            session()->forget('active_file_job_heic_to_pdf');
-            $this->fileJobId = null;
-            $this->jobStatus = 'empty';
+    protected function getToolType(): ToolType
+    {
+        return ToolType::HEIC_TO_PDF;
+    }
 
-            return;
-        }
+    protected function getUploadDisabledErrorMessage(): string
+    {
+        return 'API upload driver is not enabled for HEIC to PDF.';
+    }
 
-        if ($job->status === JobStatus::COMPLETED) {
-            $this->jobStatus = 'completed';
-        } elseif ($job->status === JobStatus::FAILED) {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = __('ui.error_processing_generic');
-        } else {
-            $this->jobStatus = 'processing';
-            $this->statusMessage = __('ui.status_processing');
-        }
+    protected function validateOptionsBeforeCommit(): void
+    {
+        $this->validate([
+            'pageSize' => 'required|in:a4,letter,legal,fit',
+            'orientation' => 'required|in:portrait,landscape,auto',
+            'margin' => 'required|numeric|min:0|max:50',
+        ]);
+    }
+
+    protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
+    {
+        return [
+            'files' => $storedFiles,
+            'page_size' => $this->pageSize,
+            'orientation' => $this->orientation,
+            'margin' => $this->margin,
+            'output_filename' => 'heic_images_document.pdf',
+            'ip' => request()->ip(),
+        ];
     }
 
     public function updatedNewFiles(): void
@@ -216,23 +233,11 @@ class HeicToPdfComponent extends BaseToolComponent
 
     public function resetUpload(): void
     {
-        session()->forget('active_file_job_heic_to_pdf');
-
-        if (config('uploads.drivers.heic_to_pdf') === 'api') {
-            $this->dispatch('api-uploader-reset');
-        }
-
         foreach ([...$this->uploads, ...$this->newFiles] as $upload) {
             $this->deleteThumbnailForUpload($upload);
         }
 
-        parent::resetUpload();
-    }
-
-    public function resetWorkflow(): void
-    {
-        session()->forget('active_file_job_heic_to_pdf');
-        parent::resetWorkflow();
+        $this->traitResetUpload();
     }
 
     protected function deleteThumbnailForUpload(mixed $upload): void
@@ -357,124 +362,6 @@ class HeicToPdfComponent extends BaseToolComponent
             $this->pollJobStatus();
         } catch (\Throwable $e) {
             session()->forget('active_file_job_heic_to_pdf');
-            $this->jobStatus = 'failed';
-            $this->errorMessage = $this->reportToolFailure($e);
-        }
-    }
-
-    public function commitApiUpload(string $sessionId, array $orderedFileIds): void
-    {
-        if (config('uploads.drivers.heic_to_pdf') !== 'api') {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = 'API upload driver is not enabled for HEIC to PDF.';
-
-            return;
-        }
-
-        $this->validate([
-            'pageSize' => 'required|in:a4,letter,legal,fit',
-            'orientation' => 'required|in:portrait,landscape,auto',
-            'margin' => 'required|numeric|min:0|max:50',
-        ]);
-
-        $this->jobStatus = 'processing';
-        $this->statusMessage = __('ui.status_processing');
-        $this->errorMessage = null;
-
-        $sessionService = app(UploadSessionService::class);
-        $owner = $sessionService->resolveOwner(request());
-
-        $session = UploadSession::find($sessionId);
-        if (! $session || ! $session->isOwnedBy($owner['user_id'], $owner['guest_key'])) {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = __('ui.error_processing_generic');
-
-            return;
-        }
-
-        try {
-            $sessionService->claimForProcessing($session, $orderedFileIds);
-        } catch (\Throwable $e) {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = $this->reportToolFailure($e);
-
-            return;
-        }
-
-        $storage = app(FileStorageManager::class);
-        $jobId = Str::uuid()->toString();
-        $jobDirCreated = false;
-
-        try {
-            $resolver = app(UploadedFileResolver::class);
-            $resolvedFiles = $resolver->forProcessing($sessionId, $orderedFileIds, $owner);
-
-            if (empty($resolvedFiles)) {
-                throw new \RuntimeException('No files to process.');
-            }
-
-            $storage->getJobDirectory($jobId);
-            $jobDirCreated = true;
-
-            $targetDisk = Storage::disk(config('fileprocessor.storage.disk', 'local'));
-            $tempPath = config('fileprocessor.storage.temp_path', 'secure_temp');
-            $storedFiles = [];
-            $totalBytes = 0;
-
-            foreach ($resolvedFiles as $index => $resolved) {
-                $padIndex = str_pad((string) ($index + 1), 3, '0', STR_PAD_LEFT);
-                $serverFileName = "{$padIndex}_{$resolved['id']}.heic";
-                $destinationRelativePath = "{$tempPath}/{$jobId}/{$serverFileName}";
-
-                $copied = copy($resolved['absolute_path'], $targetDisk->path($destinationRelativePath));
-                if (! $copied) {
-                    throw new \RuntimeException("Failed to copy file [{$resolved['id']}] to job directory.");
-                }
-
-                $storedFiles[] = $serverFileName;
-                $totalBytes += (int) $resolved['size'];
-            }
-
-            $job = FileJob::create([
-                'id' => $jobId,
-                'tool_type' => ToolType::HEIC_TO_PDF,
-                'status' => JobStatus::PENDING,
-                'download_token' => Str::random(48),
-                'input_metadata' => [
-                    'files' => $storedFiles,
-                    'page_size' => $this->pageSize,
-                    'orientation' => $this->orientation,
-                    'margin' => $this->margin,
-                    'output_filename' => 'heic_images_document.pdf',
-                    'ip' => request()->ip(),
-                ],
-                'expires_at' => now()->addMinutes(config('fileprocessor.retention.file_retention_minutes', 60)),
-            ]);
-
-            $this->fileJobId = $job->id;
-            session()->put('active_file_job_heic_to_pdf', $job->id);
-
-            $dispatcher = app(DispatchFileJobAction::class);
-            $dispatcher->execute($job, (int) round($totalBytes / 1024), count($storedFiles));
-
-            $sessionService->markConsumed($session);
-
-            $this->pollJobStatus();
-        } catch (\Throwable $e) {
-            session()->forget('active_file_job_heic_to_pdf');
-
-            if ($jobDirCreated) {
-                try {
-                    $storage->deleteJobDirectory($jobId);
-                } catch (\Throwable) {
-                }
-            }
-
-            try {
-                $sessionService->releaseClaim($session);
-            } catch (\Throwable) {
-            }
-
             $this->jobStatus = 'failed';
             $this->errorMessage = $this->reportToolFailure($e);
         }
