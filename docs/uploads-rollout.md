@@ -83,9 +83,24 @@ To prevent CPU-intensive image decoding and thumbnail/preview generation from st
   $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
   ```
 
+### Production Multi-Service Worker Topology (`compose.yaml` / Azure Container Apps)
+In production, queue workers are partitioned into two distinct services to insulate file processing jobs from thumbnail decoding:
+1. **Primary Worker (`worker`)**:
+   - Queues: `--queue=heavy,default`
+   - Handles asynchronous PDF manipulation, conversion, and heavy processing jobs.
+2. **Thumbnail Worker (`worker-thumbnails`)**:
+   - Queues: `--queue=thumbnails --sleep=1 --max-time=3600 --max-jobs=500`
+   - CPU-governed with `nice -n 10` (single replica) to decode HEIC/image previews without resource contention.
+
+### Development & Local Worker Topology
+In local development, CI, and test scripts (`composer.json`, `scripts/dev-worker.ps1`, `tests/e2e/global-setup.js`), a unified worker process is used:
+```bash
+php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
+```
+
 ---
 
-## 4. Deployment Pre-Flight Checks (`uploads:doctor`)
+## 4. Deployment Pre-Flight Checks (`uploads:doctor`) & Heartbeat Monitoring
 
 Before deploying or switching tool upload drivers to `api`, execute the read-only pre-flight doctor check:
 
@@ -97,13 +112,40 @@ This command inspects:
 1. **Database Migrations**: Verifies `upload_sessions` and `upload_files` tables exist along with required columns (`attempt_token`, `last_progress_at`).
 2. **Upload Disk Writability**: Verifies the configured `uploads.disk` and upload directory are writable by creating, validating, and removing a temporary probe file.
 3. **Driver Flags**: Validates that all tool drivers configured under `config/uploads.php` contain valid values (`livewire` or `api`).
-4. **Queue Worker Health**: Checks whether any pending jobs older than 60 seconds exist on any queue, outputting a warning with the queue name and pending job count.
+4. **Queue Worker Health & Heartbeats**:
+   - Checks whether pending jobs older than 60 seconds exist on any queue.
+   - When queue heartbeat monitoring is enabled (`config('uploads.heartbeat.enabled')`, env `UPLOADS_QUEUE_HEARTBEAT=true`), scheduled `QueueHeartbeatJob` instances write `queue_heartbeat:<queue>` timestamps every minute.
+   - `uploads:doctor` inspects each monitored queue (`config('uploads.heartbeat.queues')`) and outputs a warning if a queue's heartbeat is missing or older than 180 seconds.
 
 **Exit Code**: Exits `0` on success. Exits `1` on failure (e.g. missing migrations, read-only disk, or invalid driver configuration).
 
 ---
 
-## 5. Web Server (Nginx & PHP-FPM) Configuration
+## 5. Queue Retry & Failure Classification (`ProcessFileJob`)
+
+`ProcessFileJob` enforces strict distinction between deterministic and transient errors:
+- **Max Tries & Backoff**: Configured via `config('fileprocessor.queues.job_max_retries', 3)` with exponential backoff `$backoff = [5, 20]`.
+- **Deterministic Failures**: Errors caused by corrupt input files, password-protected/encrypted PDFs, invalid file contents, unsupported fonts, or daily quota limits (`InvalidArgumentException`, `UnsupportedPdfFontException`, `DailyQuotaExceededException`, and FPDI parser exceptions) fail immediately on attempt 1. The job releases quota idempotently and invokes `$this->fail($e)` without consuming retry attempts.
+- **Transient Failures**: Network timeouts, database deadlocks, or transient I/O errors log a warning and rethrow without updating job status. Intermediate attempts remain in `PROCESSING` status (never falsely displaying `FAILED` to the user). The final state transition to `FAILED` and idempotent quota release is handled in `failed()`.
+
+---
+
+## 6. Cache Policies & TTLs
+
+1. **PDF Preview Cache**:
+   - Governed by `config('fileprocessor.retention.preview_cache_retention_minutes')` (env `FP_PREVIEW_CACHE_RETENTION_MINUTES`, default `120` minutes).
+   - Cleaned up periodically by `php artisan app:cleanup-expired`.
+2. **Clerk Profile Cache**:
+   - Governed by `config('auth.clerk.profile_cache_ttl')` (default `300` seconds).
+   - Only necessary user identity fields (`id`, `first_name`, `last_name`, `email_addresses`) are stored.
+   - Missing or unresolvable profiles are negative-cached for 30 seconds (`auth.clerk.profile_negative_cache_ttl`) using a sentinel record (`['__clerk_not_found' => true]`) to prevent repeated HTTP hammering.
+   - Profile cache entries are immediately purged on user logout and account deletion via `ClerkSessionService::forgetProfile()`.
+3. **CSRF Token Endpoint**:
+   - `/csrf-token` returns `Cache-Control: no-store, private` to prevent intermediate caching and ensure fresh token acquisition upon 419 recovery.
+
+---
+
+## 7. Web Server (Nginx & PHP-FPM) Configuration
 
 ### Nginx Location Block
 For `/uploads/sessions/*/files/*`, configure specific buffering, timeout, and upload body limits:
@@ -147,7 +189,7 @@ request_terminate_timeout = 180s
 
 ---
 
-## 6. Rollback Procedure
+## 8. Rollback Procedure
 
 The rollout is completely reversible and requires zero code deployment to roll back.
 
@@ -175,10 +217,12 @@ The rollout is completely reversible and requires zero code deployment to roll b
 
 ---
 
-## 7. Guest IP Rate Limiting
+## 9. Guest IP Rate Limiting
 
 The guest IP hourly rate limiter (`quota.guest_ip_hourly_limit`, env `GUEST_IP_HOURLY_LIMIT`, default `0` = disabled) protects the system against cookie-clearing quota abuse loops by counting guest file reservations per IP / subnet (/64 for IPv6).
 
 > [!WARNING]
 > Do not enable `GUEST_IP_HOURLY_LIMIT` unless the trusted-proxy configuration was verified in the target environment. If trusted proxies are misconfigured, multiple legitimate users behind reverse proxies or NAT gateways may be erroneously grouped into a single IP. The recommended minimum when enabled is 200 per hour (e.g., a university NAT).
+>
+> The limiter is consulted ONLY when a guest file job is reserved (never at session creation, binary PUT, or manifest polling). Authenticated users are never restricted by this limiter.
 
