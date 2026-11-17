@@ -9,10 +9,12 @@ use App\Models\FileJob;
 use App\Models\User;
 use App\Services\File\DailyFileQuotaService;
 use App\Services\Upload\UploadSessionService;
+use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class GuestQuotaAbuseProtectionTest extends TestCase
@@ -174,5 +176,69 @@ class GuestQuotaAbuseProtectionTest extends TestCase
         $session = $sessionService->createSession('heic_to_pdf', ['guest_key' => 'guest_session_test'], 5, 10240);
         $this->assertNotNull($session);
         $this->assertSame('open', $session->status);
+    }
+
+    public function test_limiter_is_not_consulted_during_session_creation_put_or_manifest(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 10);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 10);
+
+        // Max out the guest IP bucket completely
+        $key = $this->quotaService->resolveGuestIpKey('127.0.0.1');
+        RateLimiter::increment($key, 3600, 50);
+        $this->assertSame(50, RateLimiter::attempts($key));
+
+        $guestSessionId = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+        $prefix = CookieValuePrefix::create(config('session.cookie'), app('encrypter')->getKey());
+        $guestCookie = encrypt($prefix.$guestSessionId, false);
+        $cookies = [config('session.cookie') => $guestCookie];
+
+        // 1. Session creation (POST /uploads/sessions) is not blocked
+        $response = $this->call(
+            'POST',
+            '/uploads/sessions',
+            ['tool' => 'merge_pdf'],
+            $cookies,
+            [],
+            ['HTTP_ACCEPT' => 'application/json']
+        );
+        $response->assertStatus(201);
+        $sessionId = $response->json('id');
+        $this->assertNotNull($sessionId);
+
+        // 2. Manifest check (GET /uploads/sessions/{session}) is not blocked
+        $manifestResponse = $this->call(
+            'GET',
+            "/uploads/sessions/{$sessionId}",
+            [],
+            $cookies,
+            [],
+            ['HTTP_ACCEPT' => 'application/json']
+        );
+        $manifestResponse->assertOk();
+        $this->assertSame('open', $manifestResponse->json('status'));
+
+        // 3. PUT file upload (PUT /uploads/sessions/{session}/files/{clientFileId}) is not blocked
+        $clientFileId = (string) Str::uuid();
+        $content = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        $putResponse = $this->call(
+            'PUT',
+            "/uploads/sessions/{$sessionId}/files/{$clientFileId}",
+            [],
+            $cookies,
+            [],
+            [
+                'HTTP_X_FILE_NAME' => 'test.pdf',
+                'CONTENT_LENGTH' => strlen($content),
+                'CONTENT_TYPE' => 'application/pdf',
+                'HTTP_ACCEPT' => 'application/json',
+            ],
+            $content
+        );
+        $putResponse->assertOk();
+        $this->assertSame('stored', $putResponse->json('status'));
+
+        // The IP limiter attempts count must remain unchanged (50) - not incremented
+        $this->assertSame(50, RateLimiter::attempts($key));
     }
 }
