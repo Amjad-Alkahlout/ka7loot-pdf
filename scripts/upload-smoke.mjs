@@ -1054,7 +1054,7 @@ async function runRealFixtureBenchmark() {
   console.log('\n================================================================');
   console.log('=== BENCHMARK MODE B: queue:work                             ===');
   console.log('================================================================');
-  const workCmd = 'php artisan queue:work --queue=default,thumbnails --tries=2 --max-time=3600';
+  const workCmd = 'php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600';
   const workerWork = startQueueWorker(workCmd);
   await new Promise((r) => setTimeout(r, 2000));
   const workResults = await executeUploadRun('Mode B: queue:work (c=2)', 2, true);

@@ -24,18 +24,23 @@ async function checkReady() {
 export default async function globalSetup() {
   console.log('\n[Playwright Global Setup] Starting test dev server on port 8099 and queue worker...');
 
+  const clerkAuthorizedParties = process.env.CLERK_AUTHORIZED_PARTIES
+    ? `${process.env.CLERK_AUTHORIZED_PARTIES},http://127.0.0.1:${PORT}`
+    : `http://localhost:8000,http://127.0.0.1:8000,http://127.0.0.1:${PORT}`;
+
   // Start php artisan serve
   const serveProc = spawn('php', ['artisan', 'serve', `--port=${PORT}`], {
     env: {
       ...process.env,
       DB_DATABASE: 'pdf_upload_scratch',
       UPLOADS_HARNESS: 'true',
+      CLERK_AUTHORIZED_PARTIES: clerkAuthorizedParties,
     },
     stdio: 'ignore',
   });
 
-  // Start queue:work for thumbnail jobs
-  const workerProc = spawn('php', ['artisan', 'queue:work', '--queue=default,thumbnails', '--tries=2', '--max-time=3600'], {
+  // Start queue:work for background jobs
+  const workerProc = spawn('php', ['artisan', 'queue:work', '--queue=heavy,default,thumbnails', '--tries=2', '--max-time=3600', '--sleep=1'], {
     env: {
       ...process.env,
       DB_DATABASE: 'pdf_upload_scratch',
@@ -44,11 +49,7 @@ export default async function globalSetup() {
     stdio: 'ignore',
   });
 
-  try {
-    os.setPriority(workerProc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
-  } catch (e) {
-    // ignore if not supported
-  }
+  // Queue worker runs with normal priority for efficient processing
 
   fs.writeFileSync(PID_FILE, JSON.stringify({ servePid: serveProc.pid, workerPid: workerProc.pid }));
   console.log(`[Playwright Global Setup] Started server PID ${serveProc.pid}, worker PID ${workerProc.pid}`);

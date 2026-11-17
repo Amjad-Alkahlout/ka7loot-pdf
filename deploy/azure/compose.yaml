@@ -55,7 +55,7 @@ services:
     image: ghcr.io/amjad-alkahlout/ka7loot-pdf/app:${IMAGE_TAG:-sha-c6206a0}
     container_name: documorph_worker
     restart: unless-stopped
-    command: php artisan queue:work database --queue=heavy,default,thumbnails --sleep=3 --tries=3 --timeout=120 --max-time=3600
+    command: php artisan queue:work database --queue=heavy,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
     env_file:
       - .env
     environment:
@@ -81,11 +81,11 @@ services:
   # ============================================================================
   # Dedicated Thumbnail Worker (Low-latency preview/thumbnail processing)
   # ============================================================================
-  thumbnail_worker:
+  worker-thumbnails:
     image: ghcr.io/amjad-alkahlout/ka7loot-pdf/app:${IMAGE_TAG:-sha-c6206a0}
     container_name: documorph_thumbnail_worker
     restart: unless-stopped
-    command: php artisan queue:work database --queue=thumbnails,default --sleep=1 --tries=2 --timeout=60 --max-time=3600
+    command: nice -n 10 php artisan queue:work database --queue=thumbnails --sleep=1 --max-time=3600 --max-jobs=500
     env_file:
       - .env
     environment:
@@ -102,6 +102,7 @@ services:
     networks:
       - documorph_net
     deploy:
+      replicas: 1
       resources:
         limits:
           cpus: "0.5"

@@ -114,6 +114,28 @@ return [
             'max_total_bytes' => $pdfKb * 1024,
             'max_file_bytes' => $pdfKb * 1024,
         ],
+
+        'split_pdf' => [
+            'allowed_extensions' => ['pdf'],
+            'allowed_mimes' => [
+                'application/pdf',
+            ],
+            'max_files' => 1,
+            'max_total_bytes' => $pdfKb * 1024,
+            'max_file_bytes' => $pdfKb * 1024,
+        ],
+
+        'compress_image' => [
+            'allowed_extensions' => ['jpg', 'jpeg', 'png', 'webp'],
+            'allowed_mimes' => [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+            ],
+            'max_files' => 1,
+            'max_total_bytes' => $imageKb * 1024,
+            'max_file_bytes' => $imageKb * 1024,
+        ],
     ],
 
     /*
@@ -130,6 +152,19 @@ return [
         'jpg_to_pdf' => env('UPLOADS_DRIVER_JPG_TO_PDF', 'livewire'),
         'merge_pdf' => env('UPLOADS_DRIVER_MERGE_PDF', 'livewire'),
         'compress_pdf' => env('UPLOADS_DRIVER_COMPRESS_PDF', 'livewire'),
+        'split_pdf' => env('UPLOADS_DRIVER_SPLIT_PDF', 'livewire'),
+        'compress_image' => env('UPLOADS_DRIVER_COMPRESS_IMAGE', 'livewire'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Queue Worker Heartbeat Configuration
+    |--------------------------------------------------------------------------
+    */
+    'heartbeat' => [
+        'enabled' => (bool) env('UPLOADS_QUEUE_HEARTBEAT', false),
+        'queues' => ['heavy', 'default', 'thumbnails'],
+        'stale_seconds' => (int) env('UPLOADS_QUEUE_HEARTBEAT_STALE_SECONDS', 180),
     ],
 
 ];

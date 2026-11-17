@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -107,6 +108,28 @@ class UploadsDoctorCommand extends Command
             }
         } else {
             $this->line('NOTE: Queue definitions verified (heavy, default, thumbnails). Active process monitoring (Supervisor/Docker/systemd) is required to ensure workers are running.');
+        }
+
+        // 6. Check queue worker heartbeat when enabled
+        if (config('uploads.heartbeat.enabled', false)) {
+            $heartbeatQueues = (array) config('uploads.heartbeat.queues', ['heavy', 'default', 'thumbnails']);
+            $staleSeconds = (int) config('uploads.heartbeat.stale_seconds', 180);
+            $now = now()->timestamp;
+
+            $this->line('Checking queue worker heartbeats:');
+            foreach ($heartbeatQueues as $qName) {
+                $lastHeartbeat = Cache::get("queue_heartbeat:{$qName}");
+                if ($lastHeartbeat === null) {
+                    $this->warn("WARN: Queue [{$qName}] heartbeat is missing.");
+                } else {
+                    $age = $now - (int) $lastHeartbeat;
+                    if ($age > $staleSeconds) {
+                        $this->warn("WARN: Queue [{$qName}] heartbeat is older than {$staleSeconds}s (last seen {$age}s ago).");
+                    } else {
+                        $this->info("PASS: Queue [{$qName}] heartbeat is active ({$age}s ago).");
+                    }
+                }
+            }
         }
 
         if ($hasFailure) {

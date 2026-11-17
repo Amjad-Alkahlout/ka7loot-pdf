@@ -60,7 +60,7 @@ services:
     image: documorph-app:latest
     container_name: documorph_worker
     restart: unless-stopped
-    command: php artisan queue:work database --queue=heavy,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
+    command: php artisan queue:work database --queue=heavy,default,thumbnails --sleep=3 --tries=3 --timeout=120 --max-time=3600
     env_file:
       - .env
     environment:

@@ -207,7 +207,7 @@ async function main() {
       for (let run = 1; run <= 3; run++) {
         // Clear queue before run
         try {
-          execSync('php artisan queue:clear --queue=default,thumbnails', {
+          execSync('php artisan queue:clear --queue=heavy,default,thumbnails', {
             env: { ...process.env, DB_DATABASE: 'pdf_upload_scratch' },
             stdio: 'ignore',
           });
@@ -215,13 +215,13 @@ async function main() {
 
         let workerProcess = null;
         if (setup.workerMode === 'normal') {
-          workerProcess = spawn('php', ['artisan', 'queue:work', '--queue=default,thumbnails', '--tries=2', '--max-time=3600'], {
+          workerProcess = spawn('php', ['artisan', 'queue:work', '--queue=heavy,default,thumbnails', '--tries=2', '--max-time=3600'], {
             env: { ...process.env, DB_DATABASE: 'pdf_upload_scratch' },
             stdio: 'ignore',
           });
           console.log(`[Run ${run}] Started queue:work (PID: ${workerProcess.pid})`);
         } else if (setup.workerMode === 'below_normal') {
-          workerProcess = spawn('php', ['artisan', 'queue:work', '--queue=default,thumbnails', '--tries=2', '--max-time=3600'], {
+          workerProcess = spawn('php', ['artisan', 'queue:work', '--queue=heavy,default,thumbnails', '--tries=2', '--max-time=3600'], {
             env: { ...process.env, DB_DATABASE: 'pdf_upload_scratch' },
             stdio: 'ignore',
           });
