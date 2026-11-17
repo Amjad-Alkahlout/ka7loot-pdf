@@ -172,3 +172,13 @@ The rollout is completely reversible and requires zero code deployment to roll b
 - Active in-flight Livewire uploads will continue on the legacy pipeline.
 - Existing files stored in `storage/app/uploads/` from API sessions will naturally expire and be pruned by `php artisan uploads:prune` without affecting user quotas.
 - Database records in `upload_sessions` and `upload_files` maintain relational integrity and will be reclaimed automatically.
+
+---
+
+## 7. Guest IP Rate Limiting
+
+The guest IP hourly rate limiter (`quota.guest_ip_hourly_limit`, env `GUEST_IP_HOURLY_LIMIT`, default `0` = disabled) protects the system against cookie-clearing quota abuse loops by counting guest file reservations per IP / subnet (/64 for IPv6).
+
+> [!WARNING]
+> Do not enable `GUEST_IP_HOURLY_LIMIT` unless the trusted-proxy configuration was verified in the target environment. If trusted proxies are misconfigured, multiple legitimate users behind reverse proxies or NAT gateways may be erroneously grouped into a single IP. The recommended minimum when enabled is 200 per hour (e.g., a university NAT).
+

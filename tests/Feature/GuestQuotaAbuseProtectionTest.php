@@ -8,7 +8,9 @@ use App\Exceptions\DailyQuotaExceededException;
 use App\Models\FileJob;
 use App\Models\User;
 use App\Services\File\DailyFileQuotaService;
+use App\Services\Upload\UploadSessionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\RateLimiter;
 use Tests\TestCase;
@@ -27,116 +29,150 @@ class GuestQuotaAbuseProtectionTest extends TestCase
 
         Config::set('fileprocessor.daily_quota.guest', 20);
         Config::set('fileprocessor.daily_quota.authenticated', 50);
-        Config::set('fileprocessor.daily_quota.guest_network_abuse.enabled', true);
-        Config::set('fileprocessor.daily_quota.guest_network_abuse.max_operations_per_hour', 50);
-        Config::set('fileprocessor.daily_quota.guest_network_abuse.decay_seconds', 3600);
 
-        RateLimiter::clear('guest_network_abuse:127.0.0.1');
-        RateLimiter::clear('guest_network_abuse:198.51.100.25');
+        RateLimiter::clear('guest_ip_quota:127.0.0.1');
+        RateLimiter::clear('guest_ip_quota:198.51.100.25');
+        RateLimiter::clear('guest_ip_quota:2001:db8:85a3::/64');
     }
 
-    public function test_guest_can_use_normal_daily_quota_up_to_20_units(): void
+    public function test_limiter_disabled_by_default_has_no_effect(): void
     {
-        $summary = $this->quotaService->summary();
-        $this->assertSame(20, $summary['limit']);
-        $this->assertSame(20, $summary['remaining']);
-        $this->assertTrue($summary['guest']);
+        // Default is 0 (disabled)
+        Config::set('quota.guest_ip_hourly_limit', 0);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 0);
 
-        // Assert available for 20 units passes
-        $this->quotaService->assertAvailable(20);
-
-        // Assert available for 21 units throws
-        $this->expectException(DailyQuotaExceededException::class);
-        $this->quotaService->assertAvailable(21);
-    }
-
-    public function test_authenticated_user_quota_is_not_constrained_by_guest_network_abuse_limit(): void
-    {
-        $user = User::factory()->create();
-        $this->actingAs($user);
-
-        // Max out the guest network rate limiter
-        $ip = '127.0.0.1';
-        $key = 'guest_network_abuse:'.$ip;
-        RateLimiter::increment($key, 3600, 100);
-        $this->assertTrue(RateLimiter::tooManyAttempts($key, 50));
-
-        // Authenticated user should still have 50 available units
-        $summary = $this->quotaService->summary();
-        $this->assertSame(50, $summary['limit']);
-        $this->assertSame(50, $summary['remaining']);
-        $this->assertFalse($summary['guest']);
-
-        // Assert available must succeed for authenticated user despite exhausted guest IP bucket
-        $this->quotaService->assertAvailable(50);
-    }
-
-    public function test_clearing_cookies_in_a_loop_is_blocked_by_network_abuse_protection(): void
-    {
-        Config::set('fileprocessor.daily_quota.guest_network_abuse.max_operations_per_hour', 10);
-
-        // Simulate an attacker creating 10 single-file jobs and clearing cookies each time
-        for ($i = 1; $i <= 10; $i++) {
-            // New guest session (simulating cleared cookie)
-            session()->forget('file_quota_guest_key');
-
-            $this->quotaService->assertAvailable(1);
-
-            FileJob::create([
-                'tool_type' => ToolType::MERGE_PDF,
-                'status' => JobStatus::PENDING,
-            ]);
-        }
-
-        // On the 11th operation with a fresh session, network rate limit must trigger
-        session()->forget('file_quota_guest_key');
-
-        $this->expectException(DailyQuotaExceededException::class);
-        $this->expectExceptionMessage('Guest network rate limit reached');
-
-        $this->quotaService->assertAvailable(1);
-    }
-
-    public function test_multiple_legitimate_guests_on_shared_nat_can_operate_within_burst_limit(): void
-    {
-        // 50 operations allowed per hour on this IP
-        Config::set('fileprocessor.daily_quota.guest_network_abuse.max_operations_per_hour', 50);
-
-        // Guest A uses 15 operations
-        session()->put('file_quota_guest_key', 'guest_nat_user_A');
-        for ($i = 0; $i < 15; $i++) {
-            FileJob::create(['tool_type' => ToolType::MERGE_PDF, 'status' => JobStatus::PENDING]);
-        }
-
-        // Guest B uses 15 operations from the same IP (total 30 <= 50)
-        session()->put('file_quota_guest_key', 'guest_nat_user_B');
-        for ($i = 0; $i < 15; $i++) {
-            FileJob::create(['tool_type' => ToolType::MERGE_PDF, 'status' => JobStatus::PENDING]);
-        }
-
-        // Guest B should still have their remaining per-guest quota (20 - 15 = 5 remaining)
-        $summaryB = $this->quotaService->summary();
-        $this->assertSame(5, $summaryB['remaining']);
-        $this->quotaService->assertAvailable(5);
-    }
-
-    public function test_retrying_an_existing_reservation_does_not_double_count_against_network_rate_limiter(): void
-    {
-        $key = 'guest_network_abuse:127.0.0.1';
-        $initialAttempts = RateLimiter::attempts($key);
-
+        // Guest can reserve up to their normal daily quota without hitting any IP limit
         $job = FileJob::create([
             'tool_type' => ToolType::MERGE_PDF,
             'status' => JobStatus::PENDING,
+            'input_metadata' => ['files' => array_fill(0, 20, 'test.pdf')],
         ]);
 
-        // Initial reservation increments network hits
-        $reservation1 = $this->quotaService->reserveForJob($job);
-        $this->assertSame($initialAttempts + 1, RateLimiter::attempts($key));
+        $reservation = $this->quotaService->reserveForJob($job);
+        $this->assertSame(20, $reservation->units);
+        $this->assertSame('reserved', $reservation->status);
+    }
 
-        // Retry calling reserveForJob with same job should NOT increment again
-        $reservation2 = $this->quotaService->reserveForJob($job);
-        $this->assertSame($initialAttempts + 1, RateLimiter::attempts($key));
-        $this->assertSame($reservation1->id, $reservation2->id);
+    public function test_enabled_at_200_allows_5_guests_with_distinct_sessions_on_one_ip_to_each_reserve_20_files(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 200);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 200);
+
+        for ($g = 1; $g <= 5; $g++) {
+            session()->put('file_quota_guest_key', "guest_session_{$g}");
+            $job = FileJob::create([
+                'tool_type' => ToolType::MERGE_PDF,
+                'status' => JobStatus::PENDING,
+                'input_metadata' => ['files' => array_fill(0, 20, "test_{$g}.pdf")],
+            ]);
+
+            $reservation = $this->quotaService->reserveForJob($job);
+            $this->assertSame(20, $reservation->units);
+            $this->assertSame('reserved', $reservation->status);
+        }
+
+        // Total reserved across 5 guests is 100 units, which is within the 200 limit
+    }
+
+    public function test_cookie_clearing_loop_from_one_ip_is_blocked_at_limit(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 200);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 200);
+
+        RateLimiter::clear($this->quotaService->resolveGuestIpKey());
+
+        // 10 distinct guest sessions reserve 20 files each = 200 files
+        for ($i = 1; $i <= 10; $i++) {
+            session()->forget('file_quota_guest_key');
+            $job = FileJob::create([
+                'tool_type' => ToolType::MERGE_PDF,
+                'status' => JobStatus::PENDING,
+                'input_metadata' => ['files' => array_fill(0, 20, "attacker_{$i}.pdf")],
+            ]);
+            $this->quotaService->reserveForJob($job);
+        }
+
+        // 11th guest session trying to reserve 1 file on the same IP must be blocked
+        session()->forget('file_quota_guest_key');
+        $this->expectException(DailyQuotaExceededException::class);
+
+        FileJob::create([
+            'tool_type' => ToolType::MERGE_PDF,
+            'status' => JobStatus::PENDING,
+            'input_metadata' => ['files' => ['exceeded.pdf']],
+        ]);
+    }
+
+    public function test_forged_x_forwarded_for_header_does_not_change_key_when_proxies_are_not_trusted(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 200);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 200);
+
+        // Bind untrusted request with forged header
+        $request = Request::create('/uploads/sessions', 'POST', [], [], [], [
+            'REMOTE_ADDR' => '198.51.100.25',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.195', // Forged external client IP
+        ]);
+        $this->app->instance('request', $request);
+
+        $key = $this->quotaService->resolveGuestIpKey();
+        $this->assertSame('guest_ip_quota:198.51.100.25', $key);
+        $this->assertStringNotContainsString('203.0.113.195', $key);
+    }
+
+    public function test_ipv6_is_reduced_to_its_64_prefix(): void
+    {
+        $ip1 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+        $ip2 = '2001:0db8:85a3:0000:ffff:ffff:ffff:ffff';
+
+        $key1 = $this->quotaService->resolveGuestIpKey($ip1);
+        $key2 = $this->quotaService->resolveGuestIpKey($ip2);
+
+        $this->assertSame($key1, $key2);
+        $this->assertSame('guest_ip_quota:2001:db8:85a3::/64', $key1);
+    }
+
+    public function test_authenticated_users_are_never_limited(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 10);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 10);
+
+        // Max out the guest IP bucket completely
+        $key = $this->quotaService->resolveGuestIpKey('127.0.0.1');
+        RateLimiter::increment($key, 3600, 50);
+
+        $user = User::factory()->create();
+        $this->actingAs($user);
+
+        // Authenticated user can still reserve jobs
+        $job = FileJob::create([
+            'user_id' => $user->id,
+            'tool_type' => ToolType::MERGE_PDF,
+            'status' => JobStatus::PENDING,
+            'input_metadata' => ['files' => array_fill(0, 15, 'user_file.pdf')],
+        ]);
+
+        $reservation = $this->quotaService->reserveForJob($job);
+        $this->assertSame('reserved', $reservation->status);
+        $this->assertSame(15, $reservation->units);
+    }
+
+    public function test_early_quota_check_at_session_creation_is_not_affected_by_limiter(): void
+    {
+        Config::set('quota.guest_ip_hourly_limit', 10);
+        Config::set('fileprocessor.quota.guest_ip_hourly_limit', 10);
+
+        // Max out the guest IP bucket completely
+        $key = $this->quotaService->resolveGuestIpKey('127.0.0.1');
+        RateLimiter::increment($key, 3600, 50);
+
+        // Early quota check assertAvailable(1) must NOT be blocked
+        $this->quotaService->assertAvailable(1);
+
+        // Upload session creation must succeed without being blocked by IP rate limiter
+        $sessionService = app(UploadSessionService::class);
+        $session = $sessionService->createSession('heic_to_pdf', ['guest_key' => 'guest_session_test'], 5, 10240);
+        $this->assertNotNull($session);
+        $this->assertSame('open', $session->status);
     }
 }

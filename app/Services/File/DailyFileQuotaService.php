@@ -88,22 +88,6 @@ class DailyFileQuotaService
         if ($units > $summary['remaining']) {
             throw new DailyQuotaExceededException($units, $summary['remaining'], $summary['limit']);
         }
-
-        if (! auth()->check() && config('fileprocessor.daily_quota.guest_network_abuse.enabled', true)) {
-            $ip = $this->resolveClientIp();
-            $maxOps = (int) config('fileprocessor.daily_quota.guest_network_abuse.max_operations_per_hour', 100);
-            $key = 'guest_network_abuse:'.$ip;
-
-            if (RateLimiter::tooManyAttempts($key, $maxOps)) {
-                $seconds = RateLimiter::availableIn($key);
-                throw new DailyQuotaExceededException(
-                    $units,
-                    0,
-                    $maxOps,
-                    "Guest network rate limit reached for this network. Please wait {$seconds} seconds or sign in."
-                );
-            }
-        }
     }
 
     public function reserveForJob(FileJob $job): FileQuotaReservation
@@ -118,6 +102,22 @@ class DailyFileQuotaService
             ? ['type' => $existing->subject_type, 'key' => $existing->subject_key, 'user_id' => $existing->user_id]
             : $this->subject();
         $date = $existing?->usage_date?->toDateString() ?? $this->usageDate();
+
+        $ipLimit = (int) (config('quota.guest_ip_hourly_limit') ?? config('fileprocessor.quota.guest_ip_hourly_limit') ?? 0);
+        $ipKey = null;
+        if ($subject['type'] === 'guest' && $ipLimit > 0) {
+            $ipKey = $this->resolveGuestIpKey();
+            $attempts = RateLimiter::attempts($ipKey);
+            if ($attempts + $units > $ipLimit) {
+                $seconds = RateLimiter::availableIn($ipKey);
+                throw new DailyQuotaExceededException(
+                    $units,
+                    max(0, $ipLimit - $attempts),
+                    $ipLimit,
+                    "Guest hourly limit reached for this IP address. Please wait {$seconds} seconds or sign in."
+                );
+            }
+        }
 
         $reservation = DB::transaction(function () use ($job, $units, $subject, $date, $existing) {
             if ($existing && $existing->status !== 'released') {
@@ -166,12 +166,9 @@ class DailyFileQuotaService
             ]);
         });
 
-        // Hit network abuse rate limiter only on new reservations for guests (prevents double-counting retries)
-        if ($subject['type'] === 'guest' && ! $existing && config('fileprocessor.daily_quota.guest_network_abuse.enabled', true)) {
-            $ip = $this->resolveClientIp();
-            $key = 'guest_network_abuse:'.$ip;
-            $decay = (int) config('fileprocessor.daily_quota.guest_network_abuse.decay_seconds', 3600);
-            RateLimiter::increment($key, $decay, $units);
+        // Hit guest IP hourly rate limiter only on new reservations for guests
+        if ($subject['type'] === 'guest' && ! $existing && $ipLimit > 0 && $ipKey !== null) {
+            RateLimiter::increment($ipKey, 3600, $units);
         }
 
         return $reservation;
@@ -297,6 +294,23 @@ class DailyFileQuotaService
             ->where('subject_key', $reservation->subject_key)
             ->lockForUpdate()
             ->firstOrFail();
+    }
+
+    public function resolveGuestIpKey(?string $ip = null): string
+    {
+        $rawIp = $ip ?? request()?->ip() ?? '127.0.0.1';
+
+        if (filter_var($rawIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $binary = inet_pton($rawIp);
+            if ($binary !== false && strlen($binary) === 16) {
+                $maskedBinary = substr($binary, 0, 8).str_repeat("\0", 8);
+                $normalized = inet_ntop($maskedBinary);
+
+                return 'guest_ip_quota:'.($normalized !== false ? $normalized : $rawIp).'/64';
+            }
+        }
+
+        return 'guest_ip_quota:'.$rawIp;
     }
 
     public function resolveClientIp(): string

@@ -20,11 +20,10 @@ return [
     'daily_quota' => [
         'guest' => (int) env('FP_DAILY_GUEST_FILES', 20),
         'authenticated' => (int) env('FP_DAILY_AUTH_FILES', 50),
-        'guest_network_abuse' => [
-            'enabled' => (bool) env('FP_GUEST_NETWORK_ABUSE_ENABLED', true),
-            'max_operations_per_hour' => (int) env('FP_GUEST_NETWORK_MAX_OPS_PER_HOUR', 100),
-            'decay_seconds' => (int) env('FP_GUEST_NETWORK_DECAY_SECONDS', 3600),
-        ],
+    ],
+
+    'quota' => [
+        'guest_ip_hourly_limit' => (int) env('GUEST_IP_HOURLY_LIMIT', 0),
     ],
 
     /*
