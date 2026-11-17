@@ -81,7 +81,7 @@ class UnicodeFilenameSanitizationTest extends TestCase
         $result = $this->sanitizer->execute($file);
 
         $this->assertStringNotContainsString("\u{202E}", $result['original_name']);
-        $this->assertEquals('تقريرfdpexe.pdf', $result['original_name']);
+        $this->assertEquals('تقريرfdp.exe.pdf', $result['original_name']);
     }
 
     public function test_falls_back_to_document_when_name_contains_only_invalid_characters(): void
@@ -98,7 +98,7 @@ class UnicodeFilenameSanitizationTest extends TestCase
         $file = $this->createFakePdf($longArabic);
         $result = $this->sanitizer->execute($file);
 
-        $this->assertLessThanOrEqual(104, mb_strlen($result['original_name'])); // 100 + '.pdf'
+        $this->assertLessThanOrEqual(124, mb_strlen($result['original_name'])); // 120 + '.pdf'
         $this->assertTrue(mb_check_encoding($result['original_name'], 'UTF-8'));
     }
 
@@ -136,5 +136,74 @@ class UnicodeFilenameSanitizationTest extends TestCase
         $uploaded = UploadFile::where('upload_session_id', $sessionId)->first();
         $this->assertNotNull($uploaded);
         $this->assertEquals($fileName, $uploaded->original_name);
+    }
+
+    public function test_preserves_telugu_with_vowel_signs(): void
+    {
+        $file = $this->createFakePdf('నివేదిక.pdf');
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals('నివేదిక.pdf', $result['original_name']);
+    }
+
+    public function test_preserves_hindi_with_vowel_signs(): void
+    {
+        $file = $this->createFakePdf('रिपोर्ट.pdf');
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals('रिपोर्ट.pdf', $result['original_name']);
+    }
+
+    public function test_preserves_arabic_with_tashkeel(): void
+    {
+        $file = $this->createFakePdf('مُفَصَّل.pdf');
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals('مُفَصَّل.pdf', $result['original_name']);
+    }
+
+    public function test_preserves_persian_with_zwnj(): void
+    {
+        // U+200C (ZWNJ) in Persian
+        $name = "می\u{200C}خواهم.pdf";
+        $file = $this->createFakePdf($name);
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals($name, $result['original_name']);
+    }
+
+    public function test_normalizes_nfd_input_to_nfc_output(): void
+    {
+        // 'e' + combining acute accent (U+0301) in NFD
+        $nfd = "re\u{0301}sume\u{0301}.pdf";
+        $nfc = "résumé.pdf";
+        $file = $this->createFakePdf($nfd);
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals($nfc, $result['original_name']);
+        if (class_exists(\Normalizer::class)) {
+            $this->assertTrue(\Normalizer::isNormalized($result['original_name'], \Normalizer::FORM_C));
+        }
+    }
+
+    public function test_emoji_only_name_falls_back_to_document(): void
+    {
+        $file = $this->createFakePdf('🎉🚀✨.pdf');
+        $result = $this->sanitizer->execute($file);
+
+        $this->assertEquals('document.pdf', $result['original_name']);
+    }
+
+    public function test_long_name_is_limited_to_120_characters_on_character_boundary(): void
+    {
+        // 150 multicharacter Arabic words
+        $longBase = str_repeat('مستند_هام_', 15); // > 140 chars
+        $file = $this->createFakePdf($longBase . '.pdf');
+        $result = $this->sanitizer->execute($file);
+
+        $base = pathinfo($result['original_name'], PATHINFO_FILENAME);
+        $this->assertLessThanOrEqual(120, mb_strlen($base, 'UTF-8'));
+        $this->assertTrue(mb_check_encoding($result['original_name'], 'UTF-8'));
+        $this->assertStringEndsWith('.pdf', $result['original_name']);
     }
 }

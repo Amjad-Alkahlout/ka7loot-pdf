@@ -8,6 +8,7 @@ use App\Models\UploadSession;
 use App\Services\File\DailyFileQuotaService;
 use App\Services\Upload\UploadContentValidator;
 use App\Services\Upload\UploadSessionService;
+use App\Support\SafeDisplayName;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -194,16 +195,16 @@ class UploadSessionController extends Controller
         $contentLength = (int) $contentLengthHeader;
 
         $rawFileNameHeader = (string) $request->header('X-File-Name', '');
-        $originalName = rawurldecode($rawFileNameHeader);
-        $originalName = basename(str_replace('\\', '/', $originalName));
-        $originalName = preg_replace('/[\x00-\x1F\x7F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $originalName) ?? '';
-        $originalName = trim($originalName);
-        if ($originalName === '') {
+        $rawDecoded = rawurldecode($rawFileNameHeader);
+        if (trim($rawDecoded) === '') {
             return response()->json([
                 'error_code' => 'missing_filename',
                 'message' => 'X-File-Name header is required with URL-encoded original filename.',
             ], 400);
         }
+
+        $ext = pathinfo($rawDecoded, PATHINFO_EXTENSION);
+        $originalName = SafeDisplayName::make($rawDecoded, $ext);
 
         if ($attempt = $request->header('X-Upload-Attempt')) {
             Log::info("Upload attempt [{$attempt}] for file [{$clientFileId}] in session [{$session->id}]");

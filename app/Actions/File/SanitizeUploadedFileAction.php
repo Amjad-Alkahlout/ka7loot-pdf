@@ -2,6 +2,7 @@
 
 namespace App\Actions\File;
 
+use App\Support\SafeDisplayName;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -114,18 +115,8 @@ class SanitizeUploadedFileAction
             }
         }
 
-        // 6. Sanitize original filename (strip path separators, null bytes, control characters, bidi overrides)
-        $rawClientName = $file->getClientOriginalName();
-        $rawClientName = basename(str_replace('\\', '/', $rawClientName));
-        $rawClientName = preg_replace('/[\x00-\x1F\x7F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $rawClientName) ?? '';
-
-        $rawName = pathinfo($rawClientName, PATHINFO_FILENAME);
-        $cleanBase = preg_replace('/[^\p{L}\p{N}\s_\-]/u', '', $rawName) ?? '';
-        $cleanBase = preg_replace('/\s+/u', ' ', trim($cleanBase)) ?? '';
-        $cleanBase = mb_substr($cleanBase, 0, 100, 'UTF-8');
-        $cleanBase = trim($cleanBase, " \t\n\r\0\x0B._-");
-        $cleanBase = $cleanBase !== '' ? $cleanBase : 'document';
-        $sanitizedOriginalName = $cleanBase . '.' . $clientExt;
+        // 6. Sanitize original filename using unified SafeDisplayName
+        $sanitizedOriginalName = SafeDisplayName::make($file->getClientOriginalName(), $clientExt);
 
         // 7. Cryptographically secure random filename for storage
         $safeStorageFilename = Str::uuid()->toString() . '.' . $clientExt;
