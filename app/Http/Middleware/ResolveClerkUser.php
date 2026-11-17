@@ -25,10 +25,6 @@ class ResolveClerkUser
                 return $this->unauthenticated($request, $next);
             }
 
-            if ($request->hasSession() && $request->session()->get('clerk_authenticated') === true && Auth::check()) {
-                return $this->unauthenticated($request, $next);
-            }
-
             return $next($request);
         }
 
@@ -58,9 +54,6 @@ class ResolveClerkUser
             }
 
             Auth::login($user);
-            if ($request->hasSession()) {
-                $request->session()->put('clerk_authenticated', true);
-            }
         } catch (InvalidClerkSessionException $e) {
             Log::notice('Clerk session rejected.', ['reason' => $e->getMessage()]);
 
@@ -77,10 +70,6 @@ class ResolveClerkUser
                 app(ClerkSessionService::class)->forgetProfile($user->clerk_id);
             }
             Auth::logout();
-        }
-
-        if ($request->hasSession()) {
-            $request->session()->forget('clerk_authenticated');
         }
 
         if ($request->expectsJson() || $request->header('X-Livewire') || $request->is('uploads/*')) {
