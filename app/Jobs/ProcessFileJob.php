@@ -8,6 +8,8 @@ use App\Enums\JobStatus;
 use App\Enums\PageOrientation;
 use App\Enums\PageSize;
 use App\Enums\ToolType;
+use App\Exceptions\DailyQuotaExceededException;
+use App\Exceptions\UnsupportedPdfFontException;
 use App\Models\FileJob;
 use App\Models\ProcessedFile;
 use App\Models\ToolUsage;
@@ -34,10 +36,17 @@ use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
+use setasign\Fpdi\PdfParser\CrossReference\CrossReferenceException;
+use setasign\Fpdi\PdfParser\Filter\FilterException;
+use setasign\Fpdi\PdfParser\PdfParserException;
+use setasign\Fpdi\PdfParser\Type\PdfTypeException;
+use setasign\Fpdi\PdfReader\PdfReaderException;
 use Throwable;
 
 class ProcessFileJob implements ShouldQueue
@@ -46,11 +55,15 @@ class ProcessFileJob implements ShouldQueue
 
     public int $tries = 3;
 
+    public array $backoff = [5, 20];
+
     public int $timeout = 300;
 
     public function __construct(
         public string $fileJobId
-    ) {}
+    ) {
+        $this->tries = (int) config('fileprocessor.queues.job_tries', config('uploads.queue.tries', 3));
+    }
 
     public function handle(
         FileStorageManager $storage,
@@ -701,17 +714,24 @@ class ProcessFileJob implements ShouldQueue
                 'trace' => $e->getTraceAsString(),
             ]);
 
-            $isSync = ! $this->job || $this->job instanceof \Illuminate\Queue\Jobs\SyncJob;
-            $maxTries = $this->job?->maxTries() ?? $this->tries;
-            $attempts = $this->attempts();
-            $isFinalAttempt = $isSync || ($maxTries > 0 && $attempts >= $maxTries);
-
             $job = FileJob::find($this->fileJobId);
-            if ($isFinalAttempt && $job) {
-                $this->markJobFailed($job, $e, $durationMs);
-            } elseif ($job) {
-                Log::warning("ProcessFileJob: Attempt {$attempts}/{$maxTries} failed for job {$this->fileJobId}. Will retry: {$e->getMessage()}");
+
+            if ($this->isDeterministic($e)) {
+                if ($job) {
+                    $this->markJobFailed($job, $e, $durationMs);
+                }
+                $this->fail($e);
+
+                if (! $this->job || $this->job instanceof SyncJob) {
+                    throw $e;
+                }
+
+                return;
             }
+
+            // Transient error: log and rethrow with NO state change.
+            // failed() does the final transition idempotently.
+            Log::warning("ProcessFileJob: Transient failure for job {$this->fileJobId}. Will rethrow for queue retry: {$e->getMessage()}");
 
             throw $e;
         }
@@ -822,5 +842,47 @@ class ProcessFileJob implements ShouldQueue
         }
 
         return @rmdir($dir);
+    }
+
+    /**
+     * Determine whether an exception represents a deterministic failure that should not be retried.
+     */
+    protected function isDeterministic(Throwable $e): bool
+    {
+        $deterministicClasses = [
+            InvalidArgumentException::class,
+            UnsupportedPdfFontException::class,
+            DailyQuotaExceededException::class,
+            CrossReferenceException::class,
+            FilterException::class,
+            PdfParserException::class,
+            PdfTypeException::class,
+            PdfReaderException::class,
+        ];
+
+        $current = $e;
+        while ($current !== null) {
+            foreach ($deterministicClasses as $class) {
+                if ($current instanceof $class) {
+                    return true;
+                }
+            }
+
+            $msg = strtolower($current->getMessage());
+            if (
+                str_contains($msg, 'password') ||
+                str_contains($msg, 'encrypted') ||
+                str_contains($msg, 'corrupt') ||
+                str_contains($msg, 'invalid input') ||
+                str_contains($msg, 'not a valid pdf') ||
+                str_contains($msg, 'cross reference')
+            ) {
+                return true;
+            }
+
+            $current = $current->getPrevious();
+        }
+
+        return false;
     }
 }
