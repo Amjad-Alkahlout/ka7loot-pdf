@@ -224,6 +224,7 @@ return [
     'uploading_n_of_total' => 'Uploading :current/:total',
     'finalizing' => 'Finalizing...',
     'uploaded' => 'Uploaded',
+    'queued' => 'Queued',
     'convert_reason_no_files' => 'Select at least one file to convert.',
     'convert_reason_uploading' => 'Please wait until all uploads finish.',
     'convert_reason_no_stored' => 'No valid files stored to convert.',

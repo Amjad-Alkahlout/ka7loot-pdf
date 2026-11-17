@@ -224,6 +224,7 @@ return [
     'uploading_n_of_total' => 'جاري الرفع :current/:total',
     'finalizing' => 'جاري الإنهاء...',
     'uploaded' => 'تم الرفع',
+    'queued' => 'قيد الانتظار',
     'convert_reason_no_files' => 'يرجى اختيار ملف واحد على الأقل للتحويل.',
     'convert_reason_uploading' => 'يرجى الانتظار حتى اكتمال رفع جميع الملفات.',
     'convert_reason_no_stored' => 'لا توجد ملفات صالحة تم رفعها للتحويل.',

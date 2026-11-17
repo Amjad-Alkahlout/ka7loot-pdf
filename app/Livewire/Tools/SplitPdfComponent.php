@@ -10,15 +10,77 @@ use App\Models\FileJob;
 use App\Services\File\FileStorageManager;
 use App\Services\Pdf\PdfSplitService;
 use App\Services\Pdf\PdfThumbnailService;
+use App\Livewire\Tools\Concerns\UsesApiUploads;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
-
 class SplitPdfComponent extends BaseToolComponent
 {
+    use UsesApiUploads;
+
     /** @var \Livewire\Features\SupportFileUploads\TemporaryUploadedFile|null */
     public $upload = null;
+
+    public function mount(): void
+    {
+        $this->restoreActiveJob();
+    }
+
+    protected function getUploadToolKey(): string
+    {
+        return 'split_pdf';
+    }
+
+    protected function getUploadDriverFlag(): string
+    {
+        return 'uploads.drivers.split_pdf';
+    }
+
+    protected function getToolType(): ToolType
+    {
+        return ToolType::SPLIT_PDF;
+    }
+
+    protected function getUploadDisabledErrorMessage(): string
+    {
+        return 'API upload driver is not enabled for Split PDF.';
+    }
+
+    protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
+    {
+        if (count($orderedFileIds) !== 1) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'files' => ['Exactly one PDF file is required for splitting.'],
+            ]);
+        }
+
+        $this->validateActiveMode();
+
+        if ($this->mode === 'range' && $this->rangeError) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'range' => [$this->rangeError],
+            ]);
+        }
+
+        if ($this->mode === 'every_n' && $this->everyNError) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'everyN' => [$this->everyNError],
+            ]);
+        }
+    }
+
+    protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
+    {
+        return [
+            'file'       => $storedFiles[0],
+            'clean_name' => pathinfo($storedFiles[0], PATHINFO_FILENAME),
+            'mode'       => $this->mode,
+            'range'      => $this->range,
+            'every_n'    => $this->everyN,
+            'ip'         => request()->ip(),
+        ];
+    }
 
     public string $filename = '';
     public int $fileSizeBytes = 0;
@@ -499,7 +561,11 @@ class SplitPdfComponent extends BaseToolComponent
 
     public function render()
     {
-        return view('livewire.tools.split-pdf-component', [
+        $view = config('uploads.drivers.split_pdf') === 'api'
+            ? 'livewire.tools.split-pdf-api'
+            : 'livewire.tools.split-pdf-component';
+
+        return view($view, [
             'splitGroups'       => $this->getSplitGroups(),
             'pageGroupMap'      => $this->getPageGroupMap(),
             'submitSummaryText' => $this->getSubmitSummaryText(),

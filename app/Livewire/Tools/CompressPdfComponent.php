@@ -11,13 +11,121 @@ use App\Models\FileJob;
 use App\Services\File\FileStorageManager;
 use App\Services\Pdf\PdfSplitService;
 use App\Services\System\SystemBinaryDetector;
+use App\Livewire\Tools\Concerns\UsesApiUploads;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 class CompressPdfComponent extends BaseToolComponent
 {
+    use UsesApiUploads;
+
     /** @var \Livewire\Features\SupportFileUploads\TemporaryUploadedFile|null */
     public $upload = null;
+
+    public function mount(): void
+    {
+        $this->restoreActiveJob();
+    }
+
+    protected function getUploadToolKey(): string
+    {
+        return 'compress_pdf';
+    }
+
+    protected function getUploadDriverFlag(): string
+    {
+        return 'uploads.drivers.compress_pdf';
+    }
+
+    protected function getToolType(): ToolType
+    {
+        return ToolType::COMPRESS_PDF;
+    }
+
+    protected function getUploadDisabledErrorMessage(): string
+    {
+        return 'API upload driver is not enabled for Compress PDF.';
+    }
+
+    protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
+    {
+        if (count($orderedFileIds) !== 1) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'files' => ['Exactly one PDF file is required for compression.'],
+            ]);
+        }
+
+        $this->validate([
+            'compressionMethod' => 'required|in:preset,target',
+        ]);
+
+        if ($this->compressionMethod === 'preset') {
+            $this->validate([
+                'level' => 'required|in:low,recommended,extreme',
+            ]);
+        } else {
+            $detector = app(SystemBinaryDetector::class);
+            if (! $detector->hasGhostscript()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'compressionMethod' => [__('tools.compress_pdf.ghostscript_required_target')],
+                ]);
+            }
+
+            if (! is_numeric($this->targetValue) || (float) $this->targetValue <= 0) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'targetValue' => [__('tools.validation_target_positive')],
+                ]);
+            }
+
+            $this->validate([
+                'targetUnit'     => 'required|in:kb,mb',
+                'targetPriority' => 'required|in:max_quality,balanced,smallest',
+            ]);
+
+            $val = (float) $this->targetValue;
+            $targetBytes = ($this->targetUnit === 'mb')
+                ? (int) round($val * 1024 * 1024)
+                : (int) round($val * 1024);
+
+            $minKb = config('fileprocessor.target_compression.min_target_kb', 10);
+            $maxMb = config('fileprocessor.target_compression.max_target_mb', 50);
+
+            if ($targetBytes < $minKb * 1024) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'targetValue' => [__('tools.validation_target_min', ['min' => $minKb])],
+                ]);
+            }
+
+            if ($targetBytes > $maxMb * 1024 * 1024) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'targetValue' => [__('tools.validation_target_max', ['max' => $maxMb])],
+                ]);
+            }
+        }
+    }
+
+    protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
+    {
+        $targetBytes = null;
+        if ($this->compressionMethod === 'target') {
+            $val = (float) $this->targetValue;
+            $targetBytes = ($this->targetUnit === 'mb')
+                ? (int) round($val * 1024 * 1024)
+                : (int) round($val * 1024);
+        }
+
+        return [
+            'file'               => $storedFiles[0],
+            'clean_name'         => pathinfo($storedFiles[0], PATHINFO_FILENAME),
+            'compression_method' => $this->compressionMethod,
+            'compression_level'  => $this->level,
+            'target_size_bytes'  => $targetBytes,
+            'target_value'       => $this->targetValue,
+            'target_unit'        => $this->targetUnit,
+            'target_priority'    => $this->targetPriority,
+            'ip'                 => request()->ip(),
+        ];
+    }
 
     public string $filename = '';
     public int $fileSizeBytes = 0;
@@ -207,7 +315,11 @@ class CompressPdfComponent extends BaseToolComponent
 
     public function render(SystemBinaryDetector $detector)
     {
-        return view('livewire.tools.compress-pdf-component', [
+        $view = config('uploads.drivers.compress_pdf') === 'api'
+            ? 'livewire.tools.compress-pdf-api'
+            : 'livewire.tools.compress-pdf-component';
+
+        return view($view, [
             'hasGhostscript' => $detector->hasGhostscript(),
         ])->layout('layouts.app', [
             'title'       => __('tools.compress_pdf.title'),
