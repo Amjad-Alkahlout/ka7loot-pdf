@@ -80,10 +80,11 @@ class ClerkSessionService
         try {
             $response = Http::withToken(config('clerk.secret_key'))
                 ->acceptJson()
-                ->timeout((int) config('clerk.api_timeout', 10))
+                ->connectTimeout(2)
+                ->timeout(5)
                 ->delete(rtrim(config('clerk.api_url'), '/').'/users/'.rawurlencode($clerkId));
 
-            Cache::forget('clerk:profile:'.hash('sha256', $clerkId));
+            $this->forgetProfile($clerkId);
 
             if ($response->status() === 404 || $response->successful()) {
                 return;
@@ -99,6 +100,16 @@ class ClerkSessionService
         }
     }
 
+    public function forgetProfile(string $clerkId): void
+    {
+        Cache::forget($this->cacheKey($clerkId));
+    }
+
+    public function cacheKey(string $clerkId): string
+    {
+        return 'clerk:profile:'.hash('sha256', $clerkId);
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -110,15 +121,34 @@ class ClerkSessionService
         }
 
         $ttl = (int) config('services.clerk.profile_cache_ttl', 300);
-        if ($ttl <= 0) {
-            return $this->fetchProfile($clerkId, $secret);
+        $cacheKey = $this->cacheKey($clerkId);
+
+        if ($ttl > 0) {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                if (! empty($cached['__clerk_not_found'])) {
+                    throw new InvalidClerkSessionException('The Clerk account could not be verified (cached failure).');
+                }
+
+                return $cached;
+            }
         }
 
-        $cacheKey = 'clerk:profile:'.hash('sha256', $clerkId);
+        try {
+            $profile = $this->fetchProfile($clerkId, $secret);
 
-        return Cache::remember($cacheKey, $ttl, function () use ($clerkId, $secret) {
-            return $this->fetchProfile($clerkId, $secret);
-        });
+            if ($ttl > 0) {
+                Cache::put($cacheKey, $profile, $ttl);
+            }
+
+            return $profile;
+        } catch (InvalidClerkSessionException $e) {
+            if ($ttl > 0) {
+                Cache::put($cacheKey, ['__clerk_not_found' => true], 30);
+            }
+
+            throw $e;
+        }
     }
 
     /**
@@ -129,7 +159,8 @@ class ClerkSessionService
         try {
             $response = Http::withToken($secret)
                 ->acceptJson()
-                ->timeout((int) config('clerk.api_timeout', 10))
+                ->connectTimeout(2)
+                ->timeout(5)
                 ->get(rtrim(config('clerk.api_url'), '/').'/users/'.rawurlencode($clerkId));
 
             if (! $response->successful()) {
@@ -141,7 +172,21 @@ class ClerkSessionService
                 throw new InvalidClerkSessionException('The Clerk account profile is invalid.');
             }
 
-            return $data;
+            return [
+                'id' => (string) ($data['id'] ?? $clerkId),
+                'first_name' => $data['first_name'] ?? null,
+                'last_name' => $data['last_name'] ?? null,
+                'primary_email_address_id' => $data['primary_email_address_id'] ?? null,
+                'email_addresses' => array_map(function ($addr) {
+                    return [
+                        'id' => $addr['id'] ?? null,
+                        'email_address' => $addr['email_address'] ?? null,
+                        'verification' => [
+                            'status' => $addr['verification']['status'] ?? null,
+                        ],
+                    ];
+                }, (array) ($data['email_addresses'] ?? [])),
+            ];
         } catch (InvalidClerkSessionException $e) {
             throw $e;
         } catch (\Throwable $e) {

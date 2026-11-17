@@ -22,7 +22,7 @@ class ResolveClerkUser
 
         if ($token === null) {
             if ($required && ! Auth::check()) {
-                return $this->unauthenticated($request);
+                return $this->unauthenticated($request, $next);
             }
 
             return $next($request);
@@ -57,20 +57,35 @@ class ResolveClerkUser
         } catch (InvalidClerkSessionException $e) {
             Log::notice('Clerk session rejected.', ['reason' => $e->getMessage()]);
 
-            return $this->unauthenticated($request);
+            return $this->unauthenticated($request, $next);
         }
 
         return $next($request);
     }
 
-    protected function unauthenticated(Request $request): Response
+    protected function unauthenticated(Request $request, ?Closure $next = null): Response
     {
-        if ($request->expectsJson() || $request->header('X-Livewire')) {
-            return response()->json(['message' => __('ui.clerk_session_invalid')], 401);
+        if ($user = Auth::user()) {
+            if (! empty($user->clerk_id)) {
+                app(ClerkSessionService::class)->forgetProfile($user->clerk_id);
+            }
+            Auth::logout();
+        }
+
+        if ($request->expectsJson() || $request->header('X-Livewire') || $request->is('uploads/*')) {
+            return response()->json(['message' => __('ui.clerk_session_invalid')], 401)
+                ->withoutCookie('__session');
+        }
+
+        if (($request->routeIs('home') || $request->path() === '/') && $next !== null) {
+            cookie()->queue(cookie()->forget('__session'));
+            $response = $next($request);
+
+            return $response->withoutCookie('__session');
         }
 
         return redirect()->route('home')->withErrors([
             'auth' => __('ui.clerk_session_invalid'),
-        ]);
+        ])->withoutCookie('__session');
     }
 }
