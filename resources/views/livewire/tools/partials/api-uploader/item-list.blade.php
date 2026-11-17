@@ -56,6 +56,15 @@
                             </div>
                         </template>
 
+                        <template x-if="item.state === 'queued'">
+                            <div class="flex items-center gap-1.5 text-xs text-amber-600 font-medium">
+                                <svg class="h-3.5 w-3.5 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                                <span>{{ __('ui.queued') }}</span>
+                            </div>
+                        </template>
+
                         <template x-if="item.state === 'stored'">
                             <div class="flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
                                 <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

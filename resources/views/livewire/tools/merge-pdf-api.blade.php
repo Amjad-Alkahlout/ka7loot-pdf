@@ -13,7 +13,7 @@
     @include('livewire.tools.api-workflow-stepper', ['jobStatus' => $jobStatus])
 
     @if($jobStatus === 'processing')
-        <div wire:key="step-processing" wire:poll.2500ms="pollJobStatus" class="max-w-xl mx-auto rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-lg">
+        <div wire:key="step-processing" wire:poll.keep-alive.2500ms="pollJobStatus" class="max-w-xl mx-auto rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-lg">
             <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
                 <svg class="h-8 w-8 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/></svg>
             </div>

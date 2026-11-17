@@ -62,19 +62,74 @@ const loadClerkUiBundle = (publishableKey) => new Promise((resolve, reject) => {
     document.head.appendChild(script);
 });
 
+let cachedClerkToken = null;
+let cachedClerkTokenExpiresAt = 0;
+let inFlightTokenPromise = null;
+
+const getFreshClerkToken = async (session) => {
+    if (!session) return null;
+    if (cachedClerkToken && Date.now() < cachedClerkTokenExpiresAt) {
+        return cachedClerkToken;
+    }
+    if (inFlightTokenPromise) {
+        return inFlightTokenPromise;
+    }
+
+    inFlightTokenPromise = (async () => {
+        try {
+            const token = await session.getToken();
+            if (token) {
+                try {
+                    const parts = token.split('.');
+                    if (parts.length === 3) {
+                        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+                        const expMs = (payload.exp || 0) * 1000;
+                        if (expMs > Date.now()) {
+                            cachedClerkToken = token;
+                            cachedClerkTokenExpiresAt = Math.min(expMs - 5000, Date.now() + 50000);
+                            return token;
+                        }
+                    }
+                } catch {
+                    return token;
+                }
+            }
+            cachedClerkToken = null;
+            cachedClerkTokenExpiresAt = 0;
+            return null;
+        } catch {
+            cachedClerkToken = null;
+            cachedClerkTokenExpiresAt = 0;
+            return null;
+        } finally {
+            inFlightTokenPromise = null;
+        }
+    })();
+
+    return inFlightTokenPromise;
+};
+
+window.__getFreshClerkToken = getFreshClerkToken;
+
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, init = {}) => {
-    const requestUrl = typeof input === 'string' ? input : input.url;
-    const sameOrigin = new URL(requestUrl, window.location.href).origin === window.location.origin;
-    const session = window.clerk?.session;
+    try {
+        const requestUrl = typeof input === 'string' ? input : (input?.url || '');
+        const sameOrigin = new URL(requestUrl, window.location.href).origin === window.location.origin;
+        const session = window.clerk?.session;
 
-    if (sameOrigin && session) {
-        const token = await session.getToken();
-        if (token) {
-            const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
-            headers.set('Authorization', `Bearer ${token}`);
-            init = { ...init, headers };
+        if (sameOrigin && session) {
+            const token = await getFreshClerkToken(session);
+            if (token) {
+                const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+                if (!headers.has('Authorization')) {
+                    headers.set('Authorization', `Bearer ${token}`);
+                }
+                init = { ...init, headers };
+            }
         }
+    } catch {
+        // Proceed with unmodified request
     }
 
     return nativeFetch(input, init);

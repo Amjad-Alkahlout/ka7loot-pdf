@@ -139,8 +139,9 @@ export function registerApiUploader(Alpine) {
       this.queue.on('session_error', (err) => {
         this.sessionFailed = true;
         this.sessionErrorMessage =
-          this.messages.session_error_desc ||
           err?.message ||
+          (err?.errorCode && this.messages[err.errorCode]) ||
+          this.messages.session_error_desc ||
           'Failed to initialize upload session. Please check your connection and retry.';
       });
 
