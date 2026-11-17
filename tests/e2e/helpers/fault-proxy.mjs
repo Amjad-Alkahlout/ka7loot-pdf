@@ -15,6 +15,7 @@ export class FaultProxy {
     this.server = null;
     this.port = null;
     this.counters = new Map();
+    this.events = [];
   }
 
   addRule(rule) {
@@ -24,6 +25,7 @@ export class FaultProxy {
   clearRules() {
     this.rules = [];
     this.counters.clear();
+    this.events = [];
   }
 
   async start() {
@@ -53,6 +55,14 @@ export class FaultProxy {
     const method = clientReq.method.toUpperCase();
     const url = clientReq.url;
 
+    this.events.push({
+      event: 'connection_accepted',
+      timestamp: Date.now(),
+      method,
+      url,
+      remotePort: clientReq.socket?.remotePort,
+    });
+
     let matchingRule = null;
     for (const r of this.rules) {
       if (r.method && r.method !== method) continue;
@@ -81,10 +91,24 @@ export class FaultProxy {
         headers: upstreamHeaders,
       },
       (upstreamRes) => {
+        this.events.push({
+          event: 'upstream_completed',
+          timestamp: Date.now(),
+          method,
+          url,
+          statusCode: upstreamRes.statusCode,
+        });
+
         if (matchingRule?.resetAfterUpstreamResponse) {
           // Upstream is fully served, then client connection is destroyed before any byte is sent back
           upstreamRes.on('data', () => {});
           upstreamRes.on('end', () => {
+            this.events.push({
+              event: 'socket_reset',
+              timestamp: Date.now(),
+              reason: 'resetAfterUpstreamResponse',
+              url,
+            });
             clientReq.destroy();
             clientRes.destroy();
           });
@@ -92,12 +116,23 @@ export class FaultProxy {
         }
 
         if (matchingRule?.delayResponseMs) {
-          // Delay applied AFTER upstream response is complete
+          this.events.push({
+            event: 'delay_start',
+            timestamp: Date.now(),
+            delayMs: matchingRule.delayResponseMs,
+            url,
+          });
           const chunks = [];
           upstreamRes.on('data', (c) => chunks.push(c));
           upstreamRes.on('end', () => {
             const body = Buffer.concat(chunks);
             setTimeout(() => {
+              this.events.push({
+                event: 'delay_end',
+                timestamp: Date.now(),
+                delayMs: matchingRule.delayResponseMs,
+                url,
+              });
               if (clientRes.writableEnded || clientRes.destroyed) return;
               clientRes.writeHead(upstreamRes.statusCode, upstreamRes.headers);
               clientRes.end(body);
@@ -113,20 +148,39 @@ export class FaultProxy {
     );
 
     upstreamReq.on('error', (err) => {
+      this.events.push({
+        event: 'upstream_error',
+        timestamp: Date.now(),
+        url,
+        error: err.message,
+      });
       if (!clientRes.writableEnded && !clientRes.destroyed) {
         clientRes.writeHead(502, { 'Content-Type': 'text/plain' });
         clientRes.end('Bad Gateway: ' + err.message);
       }
     });
 
+    let bytesSeen = 0;
     if (matchingRule?.resetAfterRequestBytes) {
-      let bytesSeen = 0;
       let destroyed = false;
       clientReq.on('data', (chunk) => {
         if (destroyed) return;
         bytesSeen += chunk.length;
+        this.events.push({
+          event: 'request_bytes_received',
+          timestamp: Date.now(),
+          bytes: chunk.length,
+          totalSoFar: bytesSeen,
+          url,
+        });
         if (bytesSeen >= matchingRule.resetAfterRequestBytes) {
           destroyed = true;
+          this.events.push({
+            event: 'socket_reset',
+            timestamp: Date.now(),
+            reason: `resetAfterRequestBytes(${bytesSeen}>=${matchingRule.resetAfterRequestBytes})`,
+            url,
+          });
           const allowed = chunk.length - (bytesSeen - matchingRule.resetAfterRequestBytes);
           if (allowed > 0) {
             upstreamReq.write(chunk.slice(0, allowed));
@@ -142,7 +196,18 @@ export class FaultProxy {
         if (!destroyed) upstreamReq.end();
       });
     } else {
+      clientReq.on('data', (chunk) => {
+        bytesSeen += chunk.length;
+        this.events.push({
+          event: 'request_bytes_received',
+          timestamp: Date.now(),
+          bytes: chunk.length,
+          totalSoFar: bytesSeen,
+          url,
+        });
+      });
       clientReq.pipe(upstreamReq);
     }
   }
 }
+

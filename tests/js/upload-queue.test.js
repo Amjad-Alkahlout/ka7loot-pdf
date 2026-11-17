@@ -888,4 +888,94 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
       assert.equal(q.getStats().aborts, statsBefore.aborts, '(e) aborts unchanged');
     }
   });
+
+  // --- Firefox Event Sequence Unit Tests ---
+  test('firefox event sequence: connection reset triggers onload with status 0 -> reconciles and reaches stored', async () => {
+    const queue = createQueue({ concurrency: 1 });
+    const capturedXhrs = [];
+    const origFactory = queue.deps.xhrFactory;
+    queue.deps.xhrFactory = () => {
+      const x = origFactory();
+      capturedXhrs.push(x);
+      return x;
+    };
+
+    server.injectedFailures.set('global', { type: 'stall' });
+    queue.add([{ name: 'firefox-reset.pdf', size: 1000 }]);
+    await clock.tick(10); // Start upload
+    assert.equal(capturedXhrs.length, 1);
+    const xhr = capturedXhrs[0];
+    const item = queue.items[0];
+
+    // In Firefox: upload.onprogress(1000/1000) -> connection reset -> readyState 4, status 0, onload fires!
+    xhr.simulateProgress(1000, 1000);
+    xhr.status = 0;
+    xhr.readyState = 4;
+    xhr.responseText = '';
+
+    // Simulate server has stored file before reset (R5c scenario)
+    const session = server.sessions.get(queue.sessionId);
+    session.files.set(item.clientFileId, {
+      id: 'srv-ff-stored',
+      client_file_id: item.clientFileId,
+      original_name: item.name,
+      size: item.size,
+      status: 'stored',
+      stored_size: item.size,
+    });
+
+    // Fire Firefox's onload with status 0
+    xhr.onload({ type: 'load' });
+    await clock.tick(10); // Allow async reconcile to complete
+
+    assert.equal(item.state, 'stored', 'Firefox connection reset with status 0 in onload must reconcile stored');
+    assert.notEqual(item.state, 'rejected');
+  });
+
+  test('firefox event sequence: delayed response where upload.onprogress reaches 100% without upload.onload -> starts awaitTimer and reconciles', async () => {
+    const queue = createQueue({
+      concurrency: 1,
+      sendStallMs: 30000,
+      responseWaitMs: 4000,
+    });
+    const capturedXhrs = [];
+    const origFactory = queue.deps.xhrFactory;
+    queue.deps.xhrFactory = () => {
+      const x = origFactory();
+      // Emulate Firefox Gecko where upload.onload is not fired until response arrives
+      x.simulateUploadLoad = () => {};
+      capturedXhrs.push(x);
+      return x;
+    };
+
+    server.injectedFailures.set('global', { type: 'stall' });
+    queue.add([{ name: 'firefox-delayed.pdf', size: 1000 }]);
+    await clock.tick(10); // Start upload
+    assert.equal(capturedXhrs.length, 1);
+    const xhr = capturedXhrs[0];
+    const item = queue.items[0];
+
+    // In Firefox: upload.onprogress(1000/1000) fires, but upload.onload does NOT fire until response arrives
+    xhr.simulateProgress(1000, 1000);
+    assert.equal(item.phase, 'awaiting_response', 'phase must be awaiting_response after 100% progress');
+
+    // Simulate server has processed file into manifest
+    const session = server.sessions.get(queue.sessionId);
+    session.files.set(item.clientFileId, {
+      id: 'srv-ff-delayed',
+      client_file_id: item.clientFileId,
+      original_name: item.name,
+      size: item.size,
+      status: 'stored',
+      stored_size: item.size,
+    });
+
+    // Advance clock past responseWaitMs (4000ms) - should trigger awaitTimer timeout and reconcile
+    await clock.tick(4100);
+
+    const stats = queue.getStats();
+    assert.equal(stats.awaitTimeouts, 1, 'awaitTimeouts must increment after responseWaitMs');
+    assert.equal(item.state, 'stored', 'item must be stored via reconcile');
+  });
 });
+

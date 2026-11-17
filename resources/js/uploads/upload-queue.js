@@ -740,6 +740,16 @@ export class UploadQueue {
         };
         if (csrf) headers['X-XSRF-TOKEN'] = csrf;
 
+        let authToken = null;
+        if (typeof this.deps.getAuthToken === 'function') {
+          try {
+            authToken = await this.deps.getAuthToken();
+          } catch (_) {}
+        }
+        if (authToken) {
+          headers['Authorization'] = `Bearer ${authToken}`;
+        }
+
         let res;
         try {
           res = await this.deps.fetch(`${this.baseUrl}/sessions`, {
@@ -999,21 +1009,30 @@ export class UploadQueue {
       xhr.upload.onprogress = (event) => {
         if (item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
         item.bytesSent = event.loaded;
-        resetSendTimer();
+        if (event.lengthComputable && event.loaded >= event.total && event.total > 0 && item.phase !== 'awaiting_response') {
+          item.phase = 'awaiting_response';
+          this.clearItemTimer(item, 'sendTimer');
+          startAwaitTimer();
+        } else if (item.phase === 'sending') {
+          resetSendTimer();
+        }
         this.notify();
       };
 
       xhr.upload.onload = () => {
         if (item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
-        item.phase = 'awaiting_response';
-        this.clearItemTimer(item, 'sendTimer');
-        startAwaitTimer();
-        this.notify();
+        if (item.phase !== 'awaiting_response') {
+          item.phase = 'awaiting_response';
+          this.clearItemTimer(item, 'sendTimer');
+          startAwaitTimer();
+          this.notify();
+        }
       };
     }
 
     xhr.onload = () => {
-      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
+      if (item.currentAttemptId !== attemptId) return;
+      if (item.state === 'stored') return;
       if (item.state === 'cancelled') {
         this.sendIdempotentDelete(item.clientFileId).catch(() => {});
         return;
@@ -1023,6 +1042,11 @@ export class UploadQueue {
       item.inFlightXhr = null;
 
       const status = xhr.status;
+      if (status === 0) {
+        this.reconcile(item, attemptId, true);
+        return;
+      }
+
       let body = null;
       try {
         body = JSON.parse(xhr.responseText || '{}');
@@ -1116,6 +1140,18 @@ export class UploadQueue {
         item.phase = null;
         item.attempt = Math.max(0, item.attempt - 1); // Do not count 429 toward attempt limit
         this.deps.setTimeout(() => this.schedulePump(), waitSec * 1000 + 100);
+        this.notify();
+      } else if (status === 401) {
+        this.clearItemTimers(item);
+        item.inFlightXhr = null;
+        item.state = 'rejected';
+        item.phase = null;
+        item.errorCode = 'unauthorized';
+        this.enterSessionFailed({
+          status: 401,
+          errorCode: 'unauthorized',
+          message: body.message || 'Your sign-in session is invalid or expired. Please sign in again.',
+        });
         this.notify();
       } else if (status === 404 || status === 410) {
         this.clearItemTimers(item);

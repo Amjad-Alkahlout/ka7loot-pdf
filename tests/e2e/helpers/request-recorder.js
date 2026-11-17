@@ -138,3 +138,91 @@ export async function assertClean(page, sessionId, options = {}) {
 
   return stats;
 }
+
+/**
+ * In-page event logger around XMLHttpRequest recording:
+ * upload.onloadstart, upload.onprogress (loaded/total), upload.onload, upload.onerror,
+ * onloadend, onload, onerror, onabort, ontimeout with timestamps, readyState, and status.
+ */
+export async function installXhrEventLogger(page) {
+  page.on('console', (msg) => {
+    const text = msg.text();
+    if (text.startsWith('[XHR_EVENT]')) {
+      console.log(text);
+    }
+  });
+
+  await page.addInitScript(() => {
+    window.__xhrEvents = [];
+    const OrigXHR = window.XMLHttpRequest;
+
+    function LoggingXHR() {
+      const xhr = new OrigXHR();
+      const xhrId = Math.random().toString(36).slice(2, 8);
+      let targetUrl = '';
+      let targetMethod = '';
+
+      const origOpen = xhr.open;
+      xhr.open = function (method, url, ...args) {
+        targetMethod = method;
+        targetUrl = url;
+        const entry = {
+          xhrId,
+          method: targetMethod,
+          url: targetUrl,
+          event: 'open',
+          timestamp: Date.now(),
+          readyState: xhr.readyState,
+          status: xhr.status,
+        };
+        window.__xhrEvents.push(entry);
+        console.log('[XHR_EVENT]', JSON.stringify(entry));
+        return origOpen.call(xhr, method, url, ...args);
+      };
+
+      const record = (eventName, ev) => {
+        const entry = {
+          xhrId,
+          method: targetMethod,
+          url: targetUrl,
+          event: eventName,
+          timestamp: Date.now(),
+          readyState: xhr.readyState,
+          status: xhr.status,
+          loaded: ev?.loaded ?? null,
+          total: ev?.total ?? null,
+        };
+        window.__xhrEvents.push(entry);
+        console.log('[XHR_EVENT]', JSON.stringify(entry));
+      };
+
+      xhr.upload.addEventListener('loadstart', (e) => record('upload.onloadstart', e));
+      xhr.upload.addEventListener('progress', (e) => record('upload.onprogress', e));
+      xhr.upload.addEventListener('load', (e) => record('upload.onload', e));
+      xhr.upload.addEventListener('error', (e) => record('upload.onerror', e));
+
+      xhr.addEventListener('readystatechange', (e) => record(`readystatechange(${xhr.readyState})`, e));
+      xhr.addEventListener('loadstart', (e) => record('onloadstart', e));
+      xhr.addEventListener('progress', (e) => record('onprogress', e));
+      xhr.addEventListener('load', (e) => record('onload', e));
+      xhr.addEventListener('error', (e) => record('onerror', e));
+      xhr.addEventListener('abort', (e) => record('onabort', e));
+      xhr.addEventListener('timeout', (e) => record('ontimeout', e));
+      xhr.addEventListener('loadend', (e) => record('onloadend', e));
+
+      return xhr;
+    }
+
+    LoggingXHR.prototype = OrigXHR.prototype;
+    window.XMLHttpRequest = LoggingXHR;
+  });
+}
+
+export async function getXhrEvents(page) {
+  try {
+    return await page.evaluate(() => window.__xhrEvents || []);
+  } catch (e) {
+    return [];
+  }
+}
+
