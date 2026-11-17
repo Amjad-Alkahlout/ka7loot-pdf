@@ -555,15 +555,21 @@ export class UploadQueue {
     this.sessionId = null;
     this.activeSessionPromise = null;
     this.activeManifestPromise = null;
+    this.sessionFailed = false;
+    this.sessionError = null;
+    this.csrfRefreshedForSession = false;
 
     for (const item of this.items) {
-      if (item.state !== 'stored') {
+      if (item.state !== 'cancelled') {
         item.state = 'queued';
         item.phase = null;
         item.bytesSent = 0;
         item.serverId = null;
         item.thumbStatus = null;
         item.thumbUrl = null;
+        item.errorCode = null;
+        item.attempt = 0;
+        item.csrfRefreshed = false;
       }
     }
 
@@ -1112,7 +1118,12 @@ export class UploadQueue {
         this.deps.setTimeout(() => this.schedulePump(), waitSec * 1000 + 100);
         this.notify();
       } else if (status === 404 || status === 410) {
+        this.clearItemTimers(item);
+        item.inFlightXhr = null;
+        item.state = 'failed_retryable';
+        item.errorCode = status === 410 ? 'session_expired' : 'session_invalid';
         this.emit('session_invalid', { status, message: body.message });
+        this.notify();
       } else if (status >= 500) {
         this.reconcile(item, attemptId, true);
       } else {

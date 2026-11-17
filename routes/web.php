@@ -206,7 +206,8 @@ Route::get('/lang/{locale}', [FileDownloadController::class, 'switchLocale'])
 
 // CSRF Token Refresh Endpoint
 Route::get('/csrf-token', function () {
-    return response()->json(['token' => csrf_token()]);
+    return response()->json(['token' => csrf_token()])
+        ->header('Cache-Control', 'no-store, private');
 })->middleware('web')->name('csrf.token');
 
 // Isolated Upload Module Endpoints

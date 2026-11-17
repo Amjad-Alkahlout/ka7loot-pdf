@@ -65,7 +65,7 @@ return [
     'retention' => [
         'file_retention_minutes'   => (int) env('FP_FILE_RETENTION_MINUTES', 60),
         'analytics_retention_days' => (int) env('FP_ANALYTICS_RETENTION_DAYS', 90),
-        'preview_cache_retention_hours' => (int) env('FP_PREVIEW_CACHE_RETENTION_HOURS', 24),
+        'preview_cache_retention_minutes' => (int) env('FP_PREVIEW_CACHE_RETENTION_MINUTES', 120),
     ],
 
     /*

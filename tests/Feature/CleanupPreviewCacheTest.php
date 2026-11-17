@@ -32,7 +32,7 @@ class CleanupPreviewCacheTest extends TestCase
 
     public function test_cleanup_expired_prunes_only_expired_preview_cache_files(): void
     {
-        Config::set('fileprocessor.retention.preview_cache_retention_hours', 24);
+        Config::set('fileprocessor.retention.preview_cache_retention_minutes', 120);
 
         $subDirOld = $this->previewCacheDir . DIRECTORY_SEPARATOR . 'hash_old';
         $subDirMixed = $this->previewCacheDir . DIRECTORY_SEPARATOR . 'hash_mixed';
@@ -47,13 +47,13 @@ class CleanupPreviewCacheTest extends TestCase
         file_put_contents($expiredFile2, 'fake-jpeg-content-2');
         file_put_contents($freshFile, 'fake-jpeg-content-fresh');
 
-        // Set mtime to 25 hours ago for expired files
-        $pastTime = time() - (25 * 3600);
+        // Set mtime to 130 minutes ago for expired files (> 120 min retention)
+        $pastTime = time() - (130 * 60);
         touch($expiredFile1, $pastTime);
         touch($expiredFile2, $pastTime);
 
-        // Fresh file is recent (mtime now)
-        touch($freshFile, time());
+        // Fresh file is 60 minutes ago (< 120 min retention)
+        touch($freshFile, time() - (60 * 60));
 
         $this->artisan('app:cleanup-expired')
             ->expectsOutputToContain('2 expired preview cache files pruned')

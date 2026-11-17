@@ -403,6 +403,15 @@ export function registerApiUploader(Alpine) {
       this.queue.retrySession();
     },
 
+    async recoverSession() {
+      this.errorMessage = null;
+      this.sessionFailed = false;
+      this.sessionErrorMessage = null;
+      if (this.queue) {
+        await this.queue.recoverSession();
+      }
+    },
+
 
     move(id, dir) {
       const index = this.items.findIndex((item) => item.clientFileId === id || item.id === id);

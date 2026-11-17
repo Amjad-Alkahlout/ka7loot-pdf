@@ -103,8 +103,8 @@ class CleanupExpiredCommand extends Command
             return 0;
         }
 
-        $retentionHours = config('fileprocessor.retention.preview_cache_retention_hours', 24);
-        $cutoff = time() - ($retentionHours * 3600);
+        $retentionMinutes = config('fileprocessor.retention.preview_cache_retention_minutes', 120);
+        $cutoff = time() - ($retentionMinutes * 60);
         $deletedCount = 0;
 
         try {
