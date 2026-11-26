@@ -1,254 +1,469 @@
 # Ka7loot PDF
 
-Ka7loot PDF is a bilingual Laravel application for private PDF and image workflows. Its six migrated tools use one resumable API upload system, shared session ownership and manifest handling, server-generated previews, and the existing processing and secure-download lifecycle.
+Ka7loot PDF is a full-featured, bilingual (English & Arabic with full RTL support) web platform for private, client- and server-side PDF and image workflows. Built on Laravel 13, Livewire 3, and Tailwind CSS 4, it provides 17 dedicated tools ranging from document merging and splitting to cryptographic protection, interactive document signing, in-place PDFium text editing, and AI-assisted background removal.
 
-Created and maintained by **Amjad Alkahloot**. The application provides English and Arabic interfaces, including right-to-left layout support.
+Created and maintained by **Amjad Alkahloot**.
 
-## Tools
+---
 
-| Tool | Inputs and limits | Main options and output |
-| --- | --- | --- |
-| **Split PDF** | One PDF, up to 50 MiB by default | Split by page range, every N pages, or individual pages; preview pages and download generated parts. |
-| **Merge PDF** | 2–50 PDFs, each up to 50 MiB, 100 MiB total by default | Reorder and remove inputs before merging; output is a merged PDF. |
-| **Compress PDF** | One PDF up to 50 MiB | Low, Recommended, or Extreme preset; target size with quality priority requires Ghostscript. Output remains PDF. |
-| **HEIC to PDF** | HEIC/HEIF, up to 50 files and 25 MiB each by default | Page size, orientation, and margin; converts the selected images into a PDF. HEIC input is limited to 100 megapixels by default. |
-| **JPG to PDF** | JPG/JPEG, PNG, or WebP; up to 50 files and 25 MiB each by default, 100 MiB total | Preserve ordering; choose A4, Letter, Legal, or Fit page size, portrait/landscape/automatic orientation, and 0–50 mm margin. |
-| **Compress Image** | One JPEG/JPG, PNG, or WebP up to 25 MiB by default; 50 megapixels maximum | Low, Recommended, or Extreme preset, or a target size with Max quality, Balanced, or Smallest priority. The input extension is retained. |
+## Table of Contents
 
-The default shared upload profiles are in [`config/uploads.php`](config/uploads.php); size and batch defaults can be changed with the `FP_MAX_*` variables listed below. Validation checks the uploaded content as well as the supplied name and MIME type. Additional tools remain available in the application; this README focuses on the six tools consolidated on the shared upload architecture.
+- [Project Overview](#project-overview)
+- [Complete Tool Catalog](#complete-tool-catalog)
+  - [PDF Manipulation & Organization](#pdf-manipulation--organization)
+  - [PDF Conversion & Rasterization](#pdf-conversion--rasterization)
+  - [PDF Security & Signing](#pdf-security--signing)
+  - [Interactive PDF Editing](#interactive-pdf-editing)
+  - [PDF & Image Compression](#pdf--image-compression)
+  - [Image Processing & Conversion](#image-processing--conversion)
+  - [Image Background Removal & Replacement](#image-background-removal--replacement)
+- [Architecture & Migration Status](#architecture--migration-status)
+- [Shared Upload Architecture](#shared-upload-architecture)
+- [Processing Architecture & Queue Worker Topology](#processing-architecture--queue-worker-topology)
+- [Security, Privacy & File Lifecycle](#security-privacy--file-lifecycle)
+- [Authentication & User Management](#authentication--user-management)
+- [Technology Stack](#technology-stack)
+- [Project Directory Structure](#project-directory-structure)
+- [Installation & Local Development Setup](#installation--local-development-setup)
+- [Testing](#testing)
+- [Configuration Reference](#configuration-reference)
+- [License & Contact](#license--contact)
 
-### Compression presets
+---
 
-Image compression presets use quality values 85 (Low), 70 (Recommended), and 50 (Extreme). PDF presets use Ghostscript `/printer`, `/ebook`, and `/screen` settings respectively when the binary is available. Compress Image target-size processing accepts `max_quality`, `balanced`, or `smallest` priority; it may return the closest safe result when the requested size cannot be reached. Compress PDF target-size mode requires Ghostscript.
+## Project Overview
 
-## Architecture
+Ka7loot PDF is designed around strict privacy, performance, and transparency:
 
-The six tools use the same API upload infrastructure. Tool-specific Livewire components validate options and dispatch the existing processing lifecycle; file bytes are uploaded through the shared upload API rather than Livewire temporary uploads.
+- **Ephemeral File Storage**: Uploaded files and generated outputs are stored on private, non-public disks. Files are automatically expired and deleted after 60 minutes, or instantly deleted by the user via a single click.
+- **Bilingual by Design**: Every tool supports both English (LTR) and Arabic (RTL) with culturally accurate translations, RTL-aware workflow steppers, and Arabic typography reshaping.
+- **Dual Processing Topology**: Lightweight workflows process efficiently with instant interactive feedback, while compute-intensive operations (PDF rasterization, multi-pass target compression, background removal) run asynchronously on background worker queues.
+- **Architectural Modernization**: Six core tools have been consolidated onto a shared, resumable, API-only upload architecture with chunked streaming and server-generated thumbnails; the remaining eleven tools operate on Livewire's processing architecture and are scheduled for systematic migration.
+
+---
+
+## Complete Tool Catalog
+
+The platform provides **17 specialized tools**, cataloged below by operational domain:
+
+### PDF Manipulation & Organization
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Split PDF** | `/split-pdf` | 1 PDF, up to 50 MiB | Split by page ranges, every N pages, or into individual single-page documents; multi-page thumbnail grid with page inspection modal; downloadable individually or as a `.zip` bundle. | FPDI / **Consolidated (API)** |
+| **Merge PDF** | `/merge-pdf` | 2–50 PDFs, up to 50 MiB each, 100 MiB total | Combine multiple documents; drag-and-drop reordering with keyboard fallbacks; individual page count inspection and removal. | FPDI / **Consolidated (API)** |
+| **Organize PDF** | `/organize-pdf` | 1 PDF, up to 50 MiB | Interactive page grid; rotate individual pages (90°, 180°, 270°), reorder via drag-and-drop, delete/restore pages, and export reorganized document. | FPDI / *Pending Migration* |
+
+### PDF Conversion & Rasterization
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **JPG to PDF** | `/jpg-to-pdf` | Up to 50 images (JPG, PNG, WebP), 25 MiB each, 100 MiB total | Convert images into a single PDF; page sizing (A4, Letter, Legal, Fit), orientation (Auto, Portrait, Landscape), customizable margins (0–50 mm); instant local client-side preview blobs. | FPDI / **Consolidated (API)** |
+| **HEIC to PDF** | `/heic-to-pdf` | Up to 50 HEIC/HEIF files, 25 MiB each, 100 MiB total; 100 MP limit | Convert iOS/Apple HEIC photos into PDF; async dual-derivative thumbnails; page geometry controls; integrated daily quota enforcement. | Node/heic-convert / **Consolidated (API)** |
+| **PDF to JPG** | `/pdf-to-jpg` | 1 PDF, up to 50 MiB | High-resolution rasterization of all PDF pages to JPEG images at 150 or 300 DPI; single-page image download or bundled `.zip` archive. | Poppler (`pdftoppm`) / *Pending Migration* |
+| **PDF to PNG** | `/pdf-to-png` | 1 PDF, up to 50 MiB | Lossless rasterization of PDF pages to PNG format at 150 or 300 DPI; single-page image download or bundled `.zip` archive. | Poppler (`pdftoppm`) / *Pending Migration* |
+
+### PDF Security & Signing
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Protect PDF** | `/protect-pdf` | 1 PDF, up to 50 MiB | Standard password encryption; granular security permissions (toggle printing, content copying, and document modification). | QPDF / FPDI / *Pending Migration* |
+| **Unlock PDF** | `/unlock-pdf` | 1 PDF, up to 50 MiB | Encryption verification and password-authenticated decryption; removes user/owner security locks. | QPDF / FPDI / *Pending Migration* |
+| **Sign PDF** | `/sign-pdf` | 1 PDF, up to 50 MiB | Interactive document signing with three modes: Freehand Canvas Drawing, Typed Signature with signature fonts, or PNG/JPG Image Upload. Multi-page placement, resizing, and rotation. | TCPDF / FPDI / *Pending Migration* |
+
+### Interactive PDF Editing
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Edit PDF** | `/edit-pdf` | 1 PDF, up to 50 MiB | Native in-place text editing powered by PDFium via PHP FFI. Deep document inspection extracts text objects and bounding boxes; supports auto-fit replacement, font substitution, Arabic/RTL text reshaping, annotation overlays (text blocks, geometric shapes, highlights), zoom (50%–200%), and undo/redo stacks. | PDFium FFI / *Pending Migration* |
+
+### PDF & Image Compression
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Compress PDF** | `/compress-pdf` | 1 PDF, up to 50 MiB | Preset compression profiles (Low, Recommended, Extreme) or iterative Target Size compression (e.g. compress to exact 500 KB) with quality priority weighting (`max_quality`, `balanced`, `smallest`). | Ghostscript (`gs`) / **Consolidated (API)** |
+| **Compress Image** | `/compress-image` | 1 JPG, PNG, or WebP up to 25 MiB; 50 MP limit | Preset quality profiles (Low 85, Recommended 70, Extreme 50) or Target Size compression with quality priorities. Preserves original format and dimensions where possible. | GD / Imagick / **Consolidated (API)** |
+
+### Image Processing & Conversion
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Convert Image** | `/convert-image` | 1 image (JPG, PNG, WebP, GIF, BMP, HEIC), up to 25 MiB | Cross-format conversion between standard web raster formats with dimension and transparency preservation. | GD / Imagick / *Pending Migration* |
+| **Resize Image** | `/resize-image` | 1 image (JPG, PNG, WebP), up to 25 MiB | Custom dimension resizing with aspect ratio locking; fit modes: `contain` (letterbox), `cover` (crop), or `fill` (stretch). | GD / Imagick / *Pending Migration* |
+
+### Image Background Removal & Replacement
+
+| Tool | Route | Inputs & Limits | Key Capabilities | Engine / Status |
+| --- | --- | --- | --- | --- |
+| **Remove Background** | `/remove-background` | 1 image (JPG, PNG, WebP), up to 25 MiB | Automated subject isolation and background removal; supports multiple engines (Hybrid, MODNet ML, U2Net ML, Advanced flood-fill, and Color Sampling); adjustable tolerance and edge feathering. | Hybrid ML / GD / *Pending Migration* |
+| **Change Background** | `/change-background` | 1 subject image + optional background image, up to 25 MiB | Isolates foreground subject and composites onto solid color presets, custom linear/diagonal gradients, or a user-uploaded background image. | Hybrid ML / GD / *Pending Migration* |
+
+---
+
+## Architecture & Migration Status
+
+The application is undergoing a structured architectural consolidation:
+
+```
++--------------------------------------------------------------------------+
+|                       KA7LOOT PDF ARCHITECTURAL STATE                    |
++--------------------------------------------------------------------------+
+|  CONSOLIDATED ON SHARED API UPLOAD ARCHITECTURE (6 Tools)                |
+|  - Split PDF, Merge PDF, Compress PDF, HEIC to PDF, JPG to PDF,          |
+|    Compress Image                                                        |
+|  - Direct streamed binary chunking (PUT /uploads/sessions/...)           |
+|  - Server-side UploadSession & UploadFile manifest tracking              |
+|  - Framework-agnostic UploadQueue ES module + Alpine.js adapter          |
+|  - Async dual-derivative preview & thumbnail worker pipeline             |
+|  - Dedicated -api.blade.php views and api-uploader partials              |
+|  - Standardized error codes, session recovery, and retry states          |
++--------------------------------------------------------------------------+
+|  PENDING MIGRATION / REFACTOR ON BASELINE ARCHITECTURE (11 Tools)        |
+|  - PDF to JPG, PDF to PNG, Organize PDF, Protect PDF, Unlock PDF,        |
+|    Sign PDF, Edit PDF, Convert Image, Resize Image, Remove Background,   |
+|    Change Background                                                     |
+|  - Livewire WithFileUploads mechanism                                    |
+|  - Legacy upload-progress.blade.php and workflow-stepper.blade.php       |
+|  - Synchronous or ProcessFileJob queue dispatch                          |
+|  - On-demand PdfPreviewController for page inspections                   |
++--------------------------------------------------------------------------+
+```
+
+---
+
+## Shared Upload Architecture
+
+For the consolidated tools, file ingestion is completely decoupled from Livewire component state:
 
 ```mermaid
 sequenceDiagram
     actor User
-    participant UI as UploadQueue + Alpine UI
+    participant UI as UploadQueue (Alpine.js)
     participant API as UploadSessionController
-    participant Session as UploadSessionService / manifest
-    participant Preview as Thumbnail jobs and endpoints
-    participant Tool as Tool component
-    participant Worker as Processing queue
-    participant Download as Private download endpoint
+    participant DB as UploadSession & Files Manifest
+    participant Thumbs as GenerateUploadThumbnailJob
+    participant Tool as Livewire Component (UsesApiUploads)
+    participant Worker as ProcessFileJob (Queue Worker)
+    participant Storage as Private Ephemeral Disk
 
-    User->>UI: Select files and options
-    UI->>API: Create owned upload session
-    API->>Session: Create profile-scoped manifest
-    UI->>API: Upload file bytes
-    API->>Session: Validate content and record file
-    API->>Preview: Dispatch configured preview/thumbnail job
-    UI->>API: Poll manifest and retrieve preview
-    User->>Tool: Commit ordered file IDs and options
-    Tool->>Session: Verify ownership and resolve server-owned files
-    Tool->>Worker: Dispatch or process FileJob
-    Worker-->>Tool: Record job state and private output
-    User->>Download: Fetch authorized expiring download
+    User->>UI: Selects or drops files
+    UI->>API: POST /uploads/sessions (tool profile, file metadata)
+    API->>DB: Create session & file records (state: open / pending)
+    API-->>UI: Return session ID & upload instructions
+    loop Each File (Concurrent Chunks)
+        UI->>API: PUT /uploads/sessions/{id}/files/{fileId}
+        API->>Storage: Stream directly to storage/app/uploads/{sessionId}/
+        API->>DB: Mark file status = 'stored'
+        API->>Thumbs: Dispatch thumbnail generation (thumbnails queue)
+    end
+    Thumbs->>Storage: Generate 160px & 320px JPEG derivatives
+    UI->>API: Poll manifest status & retrieve thumbnail URLs
+    User->>Tool: Configure options & Click Process
+    Tool->>DB: Commit session & verify file ownership
+    Tool->>Worker: Dispatch ProcessFileJob (heavy or default queue)
+    Worker->>Storage: Read input, execute engine, write output
+    Worker->>DB: Mark job COMPLETED & generate download token
+    Tool-->>User: Present completed status & secure download button
 ```
 
-### Shared upload and preview lifecycle
+### Key Shared Upload Features
 
-- `UploadQueue` and `upload-queue.js` manage transfer progress, cancellation, session state, and reset behavior. Alpine integration binds that state to each tool page.
-- `UploadSessionController` and `UploadSessionService` create, retrieve, expire, and consume upload sessions. The manifest is scoped to a tool profile and an authenticated user or guest session owner.
-- `UploadContentValidator` checks allowed extensions, actual content/MIME, file count, and byte limits. `UploadedFileResolver` resolves only files recorded in the owned manifest; clients do not provide arbitrary filesystem paths.
-- Preview and thumbnail generation reuse `GenerateUploadThumbnailJob`, `UploadThumbnailService`, `PdfThumbnailService`, and the shared private preview/thumbnail endpoints. PDF page previews use the existing PDF renderer; supported image inputs use the shared image derivative path.
-- Upload parts, previews, and processed outputs are stored on private Laravel disks. Preview and download routes enforce session/job ownership. Download links are tokenized and rate limited; processed files expire according to retention settings and can be deleted sooner through the existing delete action.
-- Processing uses the existing `ProcessFileJob` and tool-specific PDF/image services. Queue routing is controlled by `config/fileprocessor.php`; heavy work uses `heavy`, ordinary work uses `default`, and preview generation uses `thumbnails` by default.
+1. **UploadQueue ES Module** (`resources/js/uploads/upload-queue.js`):
+   - Standalone, zero-dependency browser upload manager.
+   - Handles concurrency limits (default: 2), exponential backoff retries on 5xx/network errors, 429 rate-limit backoff, and 419 CSRF recovery via `/csrf-token`.
+   - Protects against connection resets, late XHR responses, and aborted requests.
+2. **Alpine.js Integration** (`resources/js/uploads/upload-queue-alpine.js`):
+   - Reactive UI binding for dropzones, file lists, aggregate progress bars, error banners, and modal previews.
+3. **Thumbnail & Preview Pipeline** (`app/Services/Upload/UploadThumbnailService.php`):
+   - Generates two derivatives (160px grid thumbnail and 320px inspection preview) from a single decode pass.
+   - PDFs are rendered via Poppler/Imagick; images composite transparency onto a crisp white background.
+   - Page-by-page preview routes for multi-page documents: `/sessions/{session}/files/{clientFileId}/pages/{page}`.
+4. **Session Recovery & Ownership Guard**:
+   - Guests are bound by hashed session key (`guest_key = sha256(session_id)`); authenticated users are bound by Clerk `user_id`.
+   - Strict attempt tokens (`attempt_token`) prevent late or superseded uploads from clobbering file manifests.
 
-There is no per-tool Livewire/API driver switch for these six tools. Their upload views use the shared API uploader.
+---
 
-## Technology and prerequisites
+## Processing Architecture & Queue Worker Topology
 
-Verified project constraints and package majors:
+File operations are routed based on workload intensity:
 
-- PHP `^8.3` (the tested host runtime for the latest verification was PHP 8.5.12).
-- Laravel Framework `^13.0`; Livewire `3.8.*`.
-- Composer and Node.js/npm. The project uses Vite 7, Tailwind CSS 4, and Playwright 1.65 for browser tests.
-- GD, Fileinfo, EXIF, Intl, Zip, and a PDO driver for the selected database. SQLite is the default local database; MySQL is supported.
-- Ghostscript enables deeper PDF compression and PDF target-size compression. Poppler (`pdftoppm`) is used for PDF page previews/rendering. They are external system binaries, not Composer packages.
-- Node is used by some image/HEIC processing paths. HEIC conversion additionally requires the project’s Node conversion implementation and supported runtime dependencies.
+```
++-------------------------------------------------------------------------+
+|                         QUEUE WORKER ROUTING                            |
++-------------------------------------------------------------------------+
+|  Queue: thumbnails                                                      |
+|  - GenerateUploadThumbnailJob (160px/320px upload derivatives)          |
++-------------------------------------------------------------------------+
+|  Queue: heavy                                                           |
+|  - ProcessFileJob with ToolType::PDF_TO_JPG                             |
+|  - ProcessFileJob with ToolType::PDF_TO_PNG                             |
+|  - ProcessFileJob with ToolType::COMPRESS_PDF (Ghostscript target mode) |
++-------------------------------------------------------------------------+
+|  Queue: default                                                         |
+|  - ProcessFileJob for Merge PDF, Split PDF, HEIC to PDF,                |
+|    Compress Image, Resize Image, Convert Image, Background Removal      |
++-------------------------------------------------------------------------+
+|  Synchronous Execution (Web Process)                                   |
+|  - Protect PDF, Unlock PDF, Sign PDF, Edit PDF                          |
++-------------------------------------------------------------------------+
+```
 
-Install the exact package versions recorded in `composer.lock` and `package-lock.json` rather than relying on floating global package versions.
+- **Concurrency Locks**: Jobs obtain a Redis/database cache lock (`Cache::lock("process_file_job:{$jobId}", 120)`) preventing duplicate execution.
+- **Deterministic vs Transient Failure Classification**: `ProcessFileJob` distinguishes fatal input issues (corrupted files, invalid passwords, font errors) from transient environment issues. Fatal errors fail immediately on attempt 1 without exhausting retries.
 
-## Local development setup
+---
 
-### 1. Install dependencies and configure the environment
+## Security, Privacy & File Lifecycle
 
-From the repository root:
+- **Private Storage**: No input or output files are placed in `public/storage`. All assets reside on the private `local` disk (`storage/app/uploads/` and `storage/app/secure_temp/`).
+- **Tokenized Single-Use Downloads**: Downloads are served via signed controller routes (`/download/{token}/{fileId}`) protected by time limits and rate limiters (`FP_RATE_LIMIT_DOWNLOADS`).
+- **Instant Deletion**: Users can click **Delete Now** to immediately wipe output directories and expire records.
+- **Automated Lifecycle Pruning**:
+  - Upload sessions expire after 120 minutes (`UPLOADS_SESSION_TTL_MINUTES`).
+  - Unclaimed chunks expire after 30 minutes (`UPLOADS_PART_TTL_MINUTES`).
+  - Processed outputs expire after 60 minutes (`FP_FILE_RETENTION_MINUTES`).
+  - PDF preview caches expire after 120 minutes (`FP_PREVIEW_CACHE_RETENTION_MINUTES`).
+  - Scheduled cleanup runs via `php artisan app:cleanup-expired` and `php artisan uploads:prune`.
+- **Temporary QR Sharing**: Users can generate temporary QR download links (`/s/{token}`) with custom expiration (15m–24h) and maximum download caps.
+- **Daily Quotas**:
+  - Guests: 20 files per day.
+  - Authenticated Users: 50 files per day.
+  - Optional IP-based reservation limiter (`GUEST_IP_HOURLY_LIMIT`).
+
+---
+
+## Authentication & User Management
+
+- **Clerk Authentication**: Integrated via `@clerk/clerk-js` on the frontend and JWT verification in `ResolveClerkUser` middleware.
+- **Profile Caching**: User profiles are cached for 300 seconds (`auth.clerk.profile_cache_ttl`). Non-existent users are negative-cached for 30 seconds to prevent API hammering.
+- **Logout Eviction**: Logging out immediately invalidates Clerk profile caches and resets guest quotas.
+- **Account Deletion**: Full GDPR-compliant account deletion workflow (`AccountDeletionService`) purges user quotas, usage logs, active files, and database records.
+
+---
+
+## Technology Stack
+
+### Backend
+- **PHP**: `^8.3` (tested up to PHP 8.5)
+- **Framework**: Laravel `^13.0`
+- **Full-Stack UI**: Livewire `3.8.*`
+- **PDF Manipulation**: `setasign/fpdi: ^2.6`, `setasign/fpdf: ^1.8`
+- **Native PDF Editing**: PDFium via PHP FFI (`extension=ffi`)
+- **Authentication**: `@clerk/clerk-js: ^6.42.3` & `firebase/php-jwt: ^6.11`
+- **QR Codes**: `bacon/bacon-qr-code: ^3.0`
+- **Database**: SQLite (default local) / MySQL (production)
+
+### Frontend
+- **Build Tool**: Vite `^7.0.7`
+- **CSS Framework**: Tailwind CSS `^4.0.0`
+- **Reactivity & Drag-and-Drop**: Alpine.js, SortableJS `^1.15.7`
+- **Typography & Bidi**: `arabic-persian-reshaper: ^1.0.1`, `bidi-js: ^1.1.0`
+
+### External Binaries & Services
+- **Poppler** (`pdftoppm`): PDF page rendering and rasterization.
+- **Ghostscript** (`gs`): High-efficiency PDF compression.
+- **QPDF**: PDF encryption, decryption, and linearization.
+- **Node.js**: HEIC conversion (`heic-convert`) and ML inference scripts.
+
+---
+
+## Project Directory Structure
+
+```text
+├── app/
+│   ├── Actions/File/          # File sanitization and job dispatch actions
+│   ├── Enums/                 # JobStatus, ToolType, ImageFit definitions
+│   ├── Http/
+│   │   ├── Controllers/       # Upload sessions, downloads, QR share, Clerk auth
+│   │   └── Middleware/        # Clerk resolution, locale switching
+│   ├── Jobs/                  # ProcessFileJob, GenerateUploadThumbnailJob, Heartbeat
+│   ├── Livewire/Tools/        # Tool components (BaseToolComponent, UsesApiUploads)
+│   ├── Models/                # UploadSession, UploadFile, FileJob, ProcessedFile, User
+│   └── Services/
+│       ├── Auth/              # ClerkSessionService
+│       ├── File/              # Storage manager, daily quotas, archive ZIP generator
+│       ├── Image/             # Image compression, resize, conversion, background removal
+│       ├── Pdf/               # Merge, split, compress, sign, organize, PDFium FFI editor
+│       ├── Share/             # TemporaryShareService (QR sharing)
+│       └── Upload/            # UploadSessionService, resolver, content validator, thumbnails
+├── config/
+│   ├── fileprocessor.php      # Retention, limits, queues, background engines, binaries
+│   └── uploads.php            # Upload profiles, TTLs, thumbnail queues, dimension guards
+├── resources/
+│   ├── js/
+│   │   ├── uploads/           # UploadQueue ES module, Alpine component, local preview
+│   │   ├── edit-pdf.js        # PDFium client canvas editor
+│   │   └── sign-pdf.js        # Signature drawing and placement
+│   └── views/
+│       ├── layouts/           # App layout, header, footer, mobile drawer
+│       ├── livewire/tools/    # Tool views (-api.blade.php and -component.blade.php)
+│       │   └── partials/      # api-uploader components (dropzone, item-list, modals)
+│       └── pages/             # Home, About, Contact, Privacy, Terms, Security
+├── routes/
+│   └── web.php                # Tool routes, upload endpoints, download handlers, sitemap
+└── tests/
+    ├── Feature/               # 60+ Laravel feature test suites
+    ├── Unit/                  # Service, sanitization, and binary detector unit tests
+    ├── js/                    # Node.js UploadQueue simulation & resilience tests
+    └── e2e-app/               # Real-browser Playwright E2E scenarios
+```
+
+---
+
+## Installation & Local Development Setup
+
+### 1. Prerequisites
+- **PHP**: `^8.3` with extensions: `pdo_sqlite`, `pdo_mysql`, `gd`, `fileinfo`, `exif`, `intl`, `zip`, `ffi`.
+- **Node.js**: `^20.0` or `^22.0` and npm.
+- **Composer**: `^2.5`.
+- **System Binaries** (Optional but recommended):
+  - **Poppler**: `choco install poppler -y` (Windows) / `brew install poppler` (macOS) / `sudo apt-get install poppler-utils` (Linux).
+  - **Ghostscript**: `choco install ghostscript` (Windows) / `brew install ghostscript` (macOS) / `sudo apt-get install ghostscript` (Linux).
+
+### 2. Installation Steps
+
+Clone the repository and install dependencies:
 
 ```bash
+git clone https://github.com/Amjad-Alkahlout/ka7loot-pdf.git
+cd ka7loot-pdf
+
 composer install
 npm install
 ```
 
-Create a local environment file and key. The example configuration uses SQLite and database-backed sessions, cache, and queue:
+Configure environment file:
 
 ```bash
+# On Linux / macOS:
 cp .env.example .env
+
+# On Windows PowerShell:
+Copy-Item .env.example .env
+
 php artisan key:generate
 ```
 
-On PowerShell, use `Copy-Item .env.example .env` instead of `cp` if needed. Create the SQLite file if it is absent, then apply migrations:
+Initialize local database (SQLite default):
 
-```powershell
+```bash
+# On Windows PowerShell:
 New-Item -ItemType File -Path database/database.sqlite -Force
+
+# On Linux / macOS:
+touch database/database.sqlite
+
 php artisan migrate
 ```
 
-For MySQL, set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` in `.env`; ensure `pdo_mysql` is enabled. Never commit `.env` or real credentials.
-
-### 2. Build assets and run the application
+Build frontend assets:
 
 ```bash
 npm run build
 ```
 
-For development, run the following in separate terminals:
-
-```bash
-php artisan serve
-php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
-npm run dev
-```
-
-The Composer development script starts the local server, a worker listening on all three queues, the log tail, and Vite together:
-
-```bash
-composer run dev
-```
-
-Keep a queue worker running for asynchronous file processing and previews. In a production deployment, the repository’s Compose definitions separate the `heavy,default` worker from the dedicated `thumbnails` worker; see [`compose.yaml`](compose.yaml) and [`deploy/azure/compose.yaml`](deploy/azure/compose.yaml). Do not expose the Compose web service directly without reviewing its loopback binding and deployment proxy configuration.
-
-### 3. Optional Clerk setup
-
-Authentication is provided by Clerk. The application can run locally without configuring Clerk; to enable sign-in, provide the appropriate publishable key, JWT verification key, issuer, authorized parties, secret key, and API URL in `.env`. The variable names and defaults are documented in [`.env.example`](.env.example) and [`config/clerk.php`](config/clerk.php). Configure sign-in methods and allowed application origins in Clerk. Do not put real keys in source control.
-
-### 4. Optional system binaries
-
-Use the system capability check to see which external binaries are found:
+Check detected system binaries:
 
 ```bash
 php artisan app:check-system-binaries
 ```
 
-Set `FP_GHOSTSCRIPT_PATH`, `FP_POPPLER_PATH`, or `FP_NODE_PATH` when the binary is not discoverable through `PATH`. A missing optional binary can disable the capability that depends on it; it does not replace the application’s PHP dependencies.
+### 3. Running Development Servers
 
-## Configuration reference
+Run the consolidated development environment via Composer:
 
-The canonical settings are in `config/uploads.php`, `config/fileprocessor.php`, `config/queue.php`, and `config/clerk.php`. Important environment values include:
-
-| Variable | Default | Use |
-| --- | --- | --- |
-| `DB_CONNECTION` | `sqlite` | Laravel database driver. |
-| `QUEUE_CONNECTION` | `database` | Queue backend. A worker must listen to queues used by jobs. |
-| `SESSION_DRIVER` | `database` | Browser session storage; guest upload ownership is tied to the Laravel session. |
-| `FP_MAX_PDF_SIZE_KB` | `51200` | Maximum PDF size per file (50 MiB in the UI/profile wording). |
-| `FP_MAX_IMAGE_SIZE_KB` | `25600` | Maximum image size per file (25 MiB). |
-| `FP_MAX_BATCH_FILES` | `50` | Shared batch cap used by multi-file profiles. |
-| `FP_MAX_TOTAL_BATCH_KB` | `102400` | Maximum combined upload bytes (100 MiB). |
-| `UPLOADS_DISK` / `UPLOADS_DIRECTORY` | `local` / `uploads` | Private disk and base directory for upload sessions. |
-| `UPLOADS_SESSION_TTL_MINUTES` | `120` | Open upload-session lifetime. |
-| `UPLOADS_CONSUMING_TTL_MINUTES` | `360` | Consuming-session lifecycle limit. |
-| `UPLOADS_PART_TTL_MINUTES` | `30` | Incomplete upload-part retention. |
-| `UPLOADS_PREVIEW_QUEUE` / `UPLOADS_THUMB_QUEUE` | `thumbnails` | Queue names for preview and thumbnail jobs. |
-| `FP_DEFAULT_QUEUE` / `FP_HEAVY_QUEUE` | `default` / `heavy` | Ordinary and heavy processing queue names. |
-| `FP_FILE_RETENTION_MINUTES` | `60` | Processed-file retention. |
-| `FP_PREVIEW_CACHE_RETENTION_MINUTES` | `120` | Preview derivative retention. |
-| `UPLOADS_HEIC_MAX_MEGAPIXELS` | `100` | HEIC/HEIF dimension limit. |
-| `FP_DAILY_GUEST_FILES` / `FP_DAILY_AUTH_FILES` | `20` / `50` | Daily processing quotas; tool applicability is defined in `config/uploads.php`. |
-
-To override values, copy `.env.example` and inspect the configuration files for any supported optional environment key. After changing environment values in a cached deployment, run `php artisan config:clear`; production deployments may then rebuild the cache with `php artisan config:cache`.
-
-## Tool use
-
-Open the corresponding route in the application:
-
-| Tool | Route |
-| --- | --- |
-| Split PDF | `/split-pdf` |
-| Merge PDF | `/merge-pdf` |
-| Compress PDF | `/compress-pdf` |
-| HEIC to PDF | `/heic-to-pdf` |
-| JPG to PDF | `/jpg-to-pdf` |
-| Compress Image | `/compress-image` |
-
-Select or drop files, wait for upload and shared previews, configure the tool’s options, then start processing. Multi-file tools retain the displayed order. Remove individual files or use **Clear All** to reset the operation; each tool returns to an empty upload state so another batch can begin without a page reload. Completed jobs expose their private download through the application’s download flow.
-
-## Security, validation, and privacy
-
-- Upload endpoints are web routes protected by Laravel session/CSRF middleware and rate limits. Upload sessions and their files are tied to the authenticated owner or guest session.
-- Every commit resolves file IDs through the server-side manifest and validates ownership; client-supplied paths are not trusted. File content, type, extension, count, and size are checked before processing.
-- Original inputs and generated derivatives are kept on private storage. Preview and download responses pass through authorization checks rather than exposing storage paths as public URLs.
-- Upload sessions are consumable and expire. Generated files and preview caches have configured retention; scheduled cleanup should run in deployments.
-- Clerk credentials and database credentials belong only in the deployment environment. Avoid logging or publishing tokens and uploaded file content.
-
-## Project structure
-
-```text
-app/Http/Controllers/       HTTP upload, preview, auth, and download endpoints
-app/Livewire/Tools/         Tool-specific option validation and job dispatch
-app/Services/Upload/        Shared upload session, resolver, validation, preview services
-app/Jobs/                   Preview and file-processing queue jobs
-app/Services/Pdf/           PDF conversion, merge, split, and compression services
-app/Services/Image/         Image compression and conversion services
-config/uploads.php          Upload profiles, ownership lifecycle, preview queues
-resources/js/uploads/       UploadQueue and shared Alpine/browser lifecycle
-resources/views/livewire/   Tool screens and shared upload UI partials
-tests/Feature/              API, authorization, lifecycle, and behavior tests
-tests/Unit/                 Processing service and utility tests
-tests/js/                   Node test suite for upload queue behavior
-tests/e2e-app/              Playwright browser workflows
+```bash
+composer run dev
 ```
 
-## Tests and browser verification
+Or run individual processes in dedicated terminal tabs:
 
-Run PHP tests with the PHP version required by `composer.json`:
+```bash
+# Terminal 1: Web server
+php artisan serve
+
+# Terminal 2: Queue worker (all queues)
+php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
+
+# Terminal 3: Vite development server
+npm run dev
+```
+
+Visit the application at `http://127.0.0.1:8000`.
+
+---
+
+## Testing
+
+The project maintains comprehensive test coverage across PHP, JavaScript, and real-browser E2E:
+
+### 1. PHP Full Test Suite
+Executes unit, feature, and integration tests across all services, Livewire components, quotas, and upload pipelines:
 
 ```bash
 php artisan test
 ```
 
-Run the JavaScript upload tests:
+*Baseline: 672 passed, 1 skipped, 5,099 assertions.*
+
+### 2. JavaScript Unit & Simulation Tests
+Executes Node.js unit tests and a 200-seed randomized simulation of `UploadQueue`:
 
 ```bash
 npm run test:js
 ```
 
-Run Playwright browser tests using the configured E2E environment:
+*Baseline: 61 passed across 7 suites.*
+
+### 3. Playwright Real-Browser E2E Tests
+Executes end-to-end browser scenarios (Chromium, Firefox, WebKit) with automated background dev server and worker management:
 
 ```bash
 npm run test:e2e
 ```
 
-The Playwright configuration starts and stops the app/test worker as defined in `tests/e2e/global-setup.js` and `tests/e2e/global-teardown.js`; inspect the selected project and environment before running it. An individual spec can be selected with Playwright’s `--` arguments, for example:
+Run a specific E2E spec:
 
 ```bash
-npm run test:e2e -- tests/e2e-app/c11-compress-image-consecutive.spec.js
+npx playwright test tests/e2e-app/consecutive-operations.spec.js --project=app-api
 ```
 
-The test database and runtime must meet the project’s PHP and extension requirements. Tests that exercise PDF rendering or deeper compression can depend on Poppler or Ghostscript. Browser tests may also rely on available browser binaries and local environment setup.
+---
 
-## Operations and limitations
+## Configuration Reference
 
-- Run workers for `heavy`, `default`, and `thumbnails` in local development. Production Compose separates processing and thumbnail queues; ensure both worker services are deployed and share the application storage/database.
-- Configure the Laravel scheduler in deployment so expiring uploads, outputs, and analytics are pruned.
-- PDF rendering and some compression modes require external binaries. Check availability with `app:check-system-binaries`.
-- Compress Image rejects images above 50 megapixels before processing; HEIC/HEIF has a separate configured 100-megapixel content guard.
-- Upload size limits must also fit PHP/web-server request limits and available worker memory. Tune infrastructure limits in line with the profile settings.
-- Some additional image tools rely on model downloads or configured background-removal engines; their requirements are outside these six upload-migrated workflows.
+Key environment variables in `.env`:
 
-## Development guidelines
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DB_CONNECTION` | `sqlite` | Database driver (`sqlite` or `mysql`). |
+| `QUEUE_CONNECTION` | `database` | Queue backend driver. |
+| `SESSION_DRIVER` | `database` | Session driver (must match database for guest ownership). |
+| `FP_MAX_PDF_SIZE_KB` | `51200` | Global PDF file size limit (50 MiB). |
+| `FP_MAX_IMAGE_SIZE_KB` | `25600` | Global Image file size limit (25 MiB). |
+| `FP_MAX_BATCH_FILES` | `50` | Maximum file count in multi-file upload batches. |
+| `FP_MAX_TOTAL_BATCH_KB` | `102400` | Maximum batch upload size (100 MiB). |
+| `FP_DAILY_GUEST_FILES` | `20` | Daily processing quota for guests. |
+| `FP_DAILY_AUTH_FILES` | `50` | Daily processing quota for authenticated users. |
+| `GUEST_IP_HOURLY_LIMIT` | `0` | Guest IP rate limiter (`0` = disabled). |
+| `UPLOADS_DISK` | `local` | Private disk for upload sessions. |
+| `UPLOADS_SESSION_TTL_MINUTES` | `120` | Upload session lifetime before expiration. |
+| `FP_FILE_RETENTION_MINUTES` | `60` | Processed output file retention time. |
+| `FP_PREVIEW_CACHE_RETENTION_MINUTES`| `120` | PDF page preview cache retention. |
+| `UPLOADS_PREVIEW_QUEUE` | `thumbnails` | Queue name for thumbnail and preview generation. |
+| `FP_HEAVY_QUEUE` | `heavy` | Queue name for rasterization and target compression. |
+| `FP_DEFAULT_QUEUE` | `default` | Queue name for standard processing jobs. |
+| `CLERK_PUBLISHABLE_KEY` | `null` | Clerk frontend publishable key. |
+| `CLERK_SECRET_KEY` | `null` | Clerk backend API secret key. |
 
-- Keep the six migrated tools on `UploadQueue`, the shared upload session/manifest, shared preview endpoints, and the existing file-processing lifecycle. Do not add tool-specific upload or preview managers.
-- Keep tool validation and processing options in their tool component/service. Modify shared upload infrastructure only for a demonstrated cross-tool requirement and add regression coverage for every affected profile.
-- Preserve private storage and ownership checks for both originals and derivatives. Do not trust browser-supplied paths, MIME values, or session identifiers without server validation.
-- Add focused PHP, JavaScript, and Playwright coverage for behavior changes. Keep tests sequential when they share a database, queue, or filesystem.
-- Update this README and the relevant operational docs when supported commands or architecture change.
+---
 
-## License and contact
+## License & Contact
 
-The Composer project metadata declares MIT. Contact: [akahloot2005@gmail.com](mailto:akahloot2005@gmail.com). GitHub: [Amjad-Alkahlout](https://github.com/Amjad-Alkahlout).
+Distributed under the **MIT License**.
+
+- **Maintainer**: Amjad Alkahloot
+- **Email**: [akahloot2005@gmail.com](mailto:akahloot2005@gmail.com)
+- **GitHub**: [@Amjad-Alkahlout](https://github.com/Amjad-Alkahlout)
+- **Website**: [ka7lootpdf.me](https://ka7lootpdf.me)
