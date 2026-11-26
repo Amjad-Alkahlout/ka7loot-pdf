@@ -60,6 +60,8 @@ test.describe('B7: Reload during processing -> Restores polling, spinner, and sh
     const convertBtn = page.locator('button:has-text("Convert HEIC to PDF"), button:has-text("تحويل HEIC إلى PDF")').first();
     await expect(convertBtn).toBeEnabled({ timeout: 15000 });
 
+    const sessionId = await page.evaluate(() => window.__uploadQueue?.sessionId);
+
     // Click Convert
     await convertBtn.click();
 
@@ -92,7 +94,6 @@ test.describe('B7: Reload during processing -> Restores polling, spinner, and sh
     const bodyText = await page.locator('body').innerText();
     expect(bodyText.toLowerCase()).not.toContain('stalled');
 
-    const sessionId = await page.evaluate(() => window.__uploadQueue?.sessionId);
     const stats = await assertClean(page, sessionId, { expectedStored: fileCount, allowConsumed: true });
     if (stats) {
       expect(stats.sendStalls).toBe(0);
@@ -139,6 +140,8 @@ test.describe('B7: Reload during processing -> Restores polling, spinner, and sh
     const convertBtn = page.locator('button:has-text("Convert HEIC to PDF"), button:has-text("تحويل HEIC إلى PDF")').first();
     await expect(convertBtn).toBeEnabled({ timeout: 15000 });
 
+    const sessionId = await page.evaluate(() => window.__uploadQueue?.sessionId);
+
     // Click Convert
     await convertBtn.click();
 
@@ -172,7 +175,6 @@ test.describe('B7: Reload during processing -> Restores polling, spinner, and sh
     const bodyText = await page.locator('body').innerText();
     expect(bodyText.toLowerCase()).not.toContain('stalled');
 
-    const sessionId = await page.evaluate(() => window.__uploadQueue?.sessionId);
     const stats = await assertClean(page, sessionId, { expectedStored: fileCount, allowConsumed: true });
     if (stats) {
       expect(stats.sendStalls).toBe(0);
