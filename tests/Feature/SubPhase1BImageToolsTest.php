@@ -53,63 +53,22 @@ class SubPhase1BImageToolsTest extends TestCase
         return UploadedFile::fake()->createWithContent($name, $content);
     }
 
-    public function test_compress_image_zero_base64_and_minimal_state(): void
+    public function test_compress_image_uses_shared_api_upload_view_without_livewire_file_state(): void
     {
-        $file = $this->createSampleImage('compress_sample.jpg', 640, 480);
-
         $component = Livewire::test(CompressImageComponent::class)
-            ->set('upload', $file);
+            ->assertViewIs('livewire.tools.compress-image-api')
+            ->assertSet('compressionMethod', 'preset')
+            ->assertSet('level', 'recommended');
 
-        // Verify zero Base64 in public state
-        $data = $component->instance();
-        $this->assertObjectNotHasProperty('originalPreviewUri', $data);
-
-        // Verify metadata was populated correctly
-        $this->assertSame('compress_sample.jpg', $component->get('filename'));
-        $this->assertSame(640, $component->get('imageWidth'));
-        $this->assertSame(480, $component->get('imageHeight'));
-        $this->assertNotNull($component->get('fileSizeBytes'));
-        $this->assertNotNull($component->get('fileSizeFormatted'));
-
-        // Verify preview URL resolution
-        $previewUrl = $component->instance()->getPreviewUrl();
-        $this->assertNotNull($previewUrl);
-        $this->assertStringNotContainsString('data:image', $previewUrl);
-
-        // Verify Livewire snapshot budget (< 3.5 KB)
-        $snapshot = json_encode($component->snapshot ?? []);
-        $snapshotSize = strlen($snapshot);
-        $this->assertLessThan(3500, $snapshotSize, "Snapshot size of {$snapshotSize} bytes exceeds budget");
-
-        // Test cancel upload resets metadata
-        $component->call('cancelToolUpload');
-        $this->assertNull($component->get('upload'));
-        $this->assertNull($component->get('filename'));
-        $this->assertNull($component->get('imageWidth'));
+        $this->assertFalse(property_exists($component->instance(), 'upload'));
     }
 
-    public function test_compress_image_job_processing_preserves_parameters(): void
+    public function test_compress_image_api_options_reject_invalid_method_before_session_lookup(): void
     {
-        $file = $this->createSampleImage('card_compress.jpg', 1000, 1000);
-        $origKb = (int) round($file->getSize() / 1024);
-        $targetKb = max(15, (int) round($origKb * 0.5));
-
         Livewire::test(CompressImageComponent::class)
-            ->set('upload', $file)
-            ->set('compressionMethod', 'target')
-            ->set('targetValue', (string) $targetKb)
-            ->set('targetUnit', 'kb')
-            ->set('targetPriority', 'smallest')
-            ->call('process')
-            ->assertHasNoErrors();
-
-        $job = FileJob::where('tool_type', ToolType::COMPRESS_IMAGE)->latest('created_at')->first();
-        $this->assertNotNull($job);
-        $this->assertSame('target', $job->input_metadata['compression_method']);
-        $this->assertSame((string) $targetKb, $job->input_metadata['target_value']);
-        $this->assertSame('kb', $job->input_metadata['target_unit']);
-        $this->assertSame('smallest', $job->input_metadata['target_priority']);
-        $this->assertSame($targetKb * 1024, $job->input_metadata['target_size_bytes']);
+            ->set('compressionMethod', 'invalid')
+            ->call('commitApiUpload', 'missing-session', ['missing-file'])
+            ->assertHasErrors(['compressionMethod']);
     }
 
     public function test_resize_image_zero_base64_and_aspect_ratio_metadata(): void

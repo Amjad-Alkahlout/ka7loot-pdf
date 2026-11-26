@@ -254,29 +254,12 @@ class EngineAttributionAndLocalizationPassTest extends TestCase
 
     public function test_jpg_to_pdf_reordering_and_mapping(): void
     {
-        $img1 = UploadedFile::fake()->image('first.jpg', 100, 100);
-        $img2 = UploadedFile::fake()->image('second.jpg', 150, 150);
+        Livewire::test(JpgToPdfComponent::class)
+            ->assertViewIs('livewire.tools.jpg-to-pdf-api')
+            ->assertSee('tool: \'jpg_to_pdf\'', false)
+            ->assertSee('previews: \'server\'', false);
 
-        $component = Livewire::test(JpgToPdfComponent::class)
-            ->set('uploads', [$img1, $img2]);
-
-        // Check initial order
-        $initialImages = $component->get('uploads');
-        $this->assertCount(2, $initialImages);
-        $this->assertEquals('first.jpg', $initialImages[0]->getClientOriginalName());
-        $this->assertEquals('second.jpg', $initialImages[1]->getClientOriginalName());
-
-        // Move first image down
-        $component->call('moveDown', 0);
-        $reordered = $component->get('uploads');
-        $this->assertEquals('second.jpg', $reordered[0]->getClientOriginalName());
-        $this->assertEquals('first.jpg', $reordered[1]->getClientOriginalName());
-
-        // Move second image back up
-        $component->call('moveUp', 1);
-        $restored = $component->get('uploads');
-        $this->assertEquals('first.jpg', $restored[0]->getClientOriginalName());
-        $this->assertEquals('second.jpg', $restored[1]->getClientOriginalName());
+        $this->assertSame(['jpg', 'jpeg', 'png', 'webp'], config('uploads.profiles.jpg_to_pdf.allowed_extensions'));
     }
 
     public function test_arabic_localization_no_unintended_english_on_pages(): void

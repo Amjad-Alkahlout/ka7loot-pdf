@@ -76,6 +76,8 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
     assert.equal(snap.aggregate.bytesSent, 15000);
     assert.equal(snap.aggregate.phase, 'done');
     assert.ok(server.maxConcurrentPutsObserved <= 2);
+    assert.ok(snap.items[0].clientFileId, 'snapshot item must expose clientFileId');
+    assert.notEqual(snap.items[0].clientFileId, snap.items[0].id, 'clientFileId must be distinct from local queue itemId');
 
     const payload = queue.getCommitPayload();
     assert.equal(payload.orderedFileIds.length, 5);
@@ -475,7 +477,7 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
 
     queue.cancelAll();
     assert.equal(queue.sessionId, null);
-    assert.equal(queue.getSnapshot().items[0].state, 'cancelled');
+    assert.equal(queue.getSnapshot().items.length, 0);
   });
 
   // --- Scenario 16: Reorder and getCommitPayload ---
@@ -976,6 +978,87 @@ describe('UploadQueue Unit Test Suite (Split Scenarios)', () => {
     const stats = queue.getStats();
     assert.equal(stats.awaitTimeouts, 1, 'awaitTimeouts must increment after responseWaitMs');
     assert.equal(item.state, 'stored', 'item must be stored via reconcile');
+  });
+
+  test('resumed compress_pdf session retains preview and thumbnail configuration', async () => {
+    const session = server.createSession('compress_pdf', {
+      thumbnails_enabled: true,
+      previews_enabled: true,
+    });
+    session.files.set('comp-client-1', {
+      id: 'srv-comp-1',
+      client_file_id: 'comp-client-1',
+      original_name: 'test.pdf',
+      size: 5000,
+      status: 'stored',
+      stored_size: 5000,
+      thumb_status: 'ready',
+    });
+
+    storage.setItem('uploads_session_compress_pdf', JSON.stringify({
+      sessionId: session.id,
+      order: ['comp-client-1'],
+    }));
+
+    const queue = createQueue({ tool: 'compress_pdf' });
+    const resumed = await queue.resume();
+    assert.equal(resumed, true);
+    assert.equal(queue.profile.thumbnailsEnabled, true);
+    assert.equal(queue.profile.previewsEnabled, true);
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.items[0].thumbStatus, 'ready');
+  });
+
+  test('resumed split_pdf session retains preview and thumbnail configuration', async () => {
+    const session = server.createSession('split_pdf', {
+      thumbnails_enabled: true,
+      previews_enabled: true,
+    });
+    session.files.set('split-client-1', {
+      id: 'srv-split-1',
+      client_file_id: 'split-client-1',
+      original_name: 'doc.pdf',
+      size: 10000,
+      status: 'stored',
+      stored_size: 10000,
+      thumb_status: 'ready',
+    });
+
+    storage.setItem('uploads_session_split_pdf', JSON.stringify({
+      sessionId: session.id,
+      order: ['split-client-1'],
+    }));
+
+    const queue = createQueue({ tool: 'split_pdf' });
+    const resumed = await queue.resume();
+    assert.equal(resumed, true);
+    assert.equal(queue.profile.thumbnailsEnabled, true);
+    assert.equal(queue.profile.previewsEnabled, true);
+    assert.equal(queue.items.length, 1);
+    assert.equal(queue.items[0].thumbStatus, 'ready');
+  });
+
+  test('compress_image profile enforces its image limits and shared preview defaults', () => {
+    const queue = createQueue({ tool: 'compress_image' });
+
+    assert.deepEqual(queue.profile.allowedExtensions, ['jpg', 'jpeg', 'png', 'webp']);
+    assert.equal(queue.profile.maxFileBytes, 25 * 1024 * 1024);
+    assert.equal(queue.profile.maxTotalBytes, 25 * 1024 * 1024);
+    assert.equal(queue.profile.maxFiles, 1);
+    assert.equal(queue.profile.thumbnailsEnabled, true);
+    assert.equal(queue.profile.previewsEnabled, true);
+
+    queue.add([{ name: 'oversize.jpg', size: 26 * 1024 * 1024 }]);
+    assert.equal(queue.getSnapshot().items[0].state, 'rejected');
+    assert.equal(queue.getSnapshot().items[0].errorCode, 'file_too_large');
+
+    const oneFileQueue = createQueue({ tool: 'compress_image' });
+    oneFileQueue.add([
+      { name: 'first.jpg', size: 1000 },
+      { name: 'second.png', size: 1000 },
+    ]);
+    assert.equal(oneFileQueue.getSnapshot().items[1].state, 'rejected');
+    assert.equal(oneFileQueue.getSnapshot().items[1].errorCode, 'max_files_exceeded');
   });
 });
 

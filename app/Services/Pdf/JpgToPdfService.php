@@ -44,12 +44,17 @@ class JpgToPdfService
         try {
             foreach ($imagePaths as $imgPath) {
                 if (!file_exists($imgPath)) {
-                    continue;
+                    throw new InvalidArgumentException('An uploaded image is no longer available for conversion.');
                 }
 
                 $imgInfo = @getimagesize($imgPath);
                 if (!$imgInfo) {
-                    continue;
+                    throw new InvalidArgumentException('An uploaded file is not a readable image.');
+                }
+
+                $imageMime = strtolower((string) ($imgInfo['mime'] ?? ''));
+                if (!in_array($imageMime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+                    throw new InvalidArgumentException('Only JPEG, PNG, and WebP images can be converted to PDF.');
                 }
 
                 $imgWidthPx = $imgInfo[0];
@@ -95,7 +100,7 @@ class JpgToPdfService
 
                 // FPDF natively supports JPEG and PNG. For WebP, convert to temporary PNG via GD.
                 $sourceForPdf = $imgPath;
-                if ((($imgInfo[2] ?? 0) === IMAGETYPE_WEBP || ($imgInfo['mime'] ?? '') === 'image/webp') && function_exists('imagecreatefromwebp')) {
+                if ($imageMime === 'image/webp' && function_exists('imagecreatefromwebp')) {
                     // Safety check against excessively massive pixel dimensions that would exhaust memory
                     if ((int) $imgWidthPx * (int) $imgHeightPx > 50_000_000) {
                         throw new RuntimeException("Image dimensions ({$imgWidthPx}x{$imgHeightPx}) exceed safe processing limits.");

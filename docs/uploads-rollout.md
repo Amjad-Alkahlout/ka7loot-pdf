@@ -1,228 +1,70 @@
-# Dedicated Upload API Rollout & Operations Manual
+# Shared Upload API Operations
 
-This document details the production rollout, operations, web server configuration, worker requirements, and rollback procedures for the dedicated upload module introduced in Phase 5.
+The Split PDF, Merge PDF, Compress PDF, HEIC to PDF, JPG to PDF, and Compress Image tools use the shared API upload architecture. Their upload views do not expose a per-tool Livewire/API driver switch.
 
----
+## Architecture and ownership
 
-## 1. Architecture Overview
+The browser upload queue creates a profile-scoped session through `UploadSessionController`, uploads file bytes to the session endpoints, and polls the shared manifest. `UploadSessionService` binds a session to the signed-in user or guest Laravel session. The manifest records server-owned file metadata and upload state. Before processing, the tool component resolves the ordered file IDs through `UploadedFileResolver`, verifies ownership and state, validates the actual content, and dispatches the existing file-processing lifecycle.
 
-The dedicated upload module replaces Livewire's legacy file upload mechanism with a direct RESTful upload endpoint designed for high concurrency, robust chunk/file streaming, resumability, and automatic background thumbnail generation.
+Uploads and derivatives are stored on the private disk configured by `UPLOADS_DISK` (default `local`) beneath `UPLOADS_DIRECTORY` (default `uploads`). Preview and thumbnail retrieval use the authenticated/guest-owned shared endpoints. Processed outputs use the existing private download route and retention/cleanup lifecycle.
 
-### Driver Architecture
-Each tool's upload driver is governed by the `config/uploads.php` configuration file and controlled via environment variables:
+## Configuration
 
-| Environment Variable | Configuration Key | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `UPLOADS_DRIVER_HEIC_TO_PDF` | `uploads.drivers.heic_to_pdf` | `livewire` | Controls whether HEIC to PDF uses `livewire` or `api` |
-| `UPLOADS_DRIVER_JPG_TO_PDF` | `uploads.drivers.jpg_to_pdf` | `livewire` | Controls JPG to PDF upload driver |
-| `UPLOADS_DRIVER_MERGE_PDF` | `uploads.drivers.merge_pdf` | `livewire` | Controls Merge PDF upload driver |
-| `UPLOADS_DRIVER_COMPRESS_PDF` | `uploads.drivers.compress_pdf` | `livewire` | Controls Compress PDF upload driver |
+Relevant settings are in `config/uploads.php`, `config/fileprocessor.php`, `config/queue.php`, and `.env.example`.
 
-When a tool driver is set to `livewire`, the tool operates with the existing Livewire upload mechanism. When set to `api`, the tool renders the reactive `apiUploader` Alpine.js interface and communicates with the dedicated upload endpoints under `/uploads/sessions`.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `UPLOADS_DISK` | `local` | Private Laravel disk for API upload files. |
+| `UPLOADS_DIRECTORY` | `uploads` | Upload session storage directory. |
+| `UPLOADS_SESSION_TTL_MINUTES` | `120` | Open session lifetime. |
+| `UPLOADS_CONSUMING_TTL_MINUTES` | `360` | Session consumption lifecycle limit. |
+| `UPLOADS_PART_TTL_MINUTES` | `30` | Incomplete parts retention. |
+| `UPLOADS_ORPHAN_GRACE_MINUTES` | `60` | Grace period used by orphan cleanup. |
+| `UPLOADS_UPLOADING_STALE_SECONDS` | `180` | Upload considered stale after no progress. |
+| `UPLOADS_PREVIEW_QUEUE` | `thumbnails` | Queue for shared preview generation. |
+| `UPLOADS_THUMB_QUEUE` | `thumbnails` | Queue for thumbnail generation. |
+| `UPLOADS_PREVIEW_POLL_TIMEOUT_SECONDS` | `45` | Frontend preview polling no-progress timeout. |
+| `UPLOADS_THUMB_POLL_TIMEOUT_SECONDS` | `45` | Frontend thumbnail polling no-progress timeout. |
+| `UPLOADS_HEIC_MAX_MEGAPIXELS` | `100` | HEIC/HEIF content dimension guard. |
+| `FP_MAX_PDF_SIZE_KB` | `51200` | PDF per-file limit. |
+| `FP_MAX_IMAGE_SIZE_KB` | `25600` | Image per-file limit. |
+| `FP_MAX_BATCH_FILES` | `50` | Multi-file profile file-count limit. |
+| `FP_MAX_TOTAL_BATCH_KB` | `102400` | Total bytes for multi-file profiles. |
+| `FP_DEFAULT_QUEUE` / `FP_HEAVY_QUEUE` | `default` / `heavy` | Processing queue names. |
 
----
+Per-tool extensions, MIME types, and count/size limits are defined in the `profiles` section of `config/uploads.php`. Do not reintroduce legacy/API driver variables; these tools use the shared API path.
 
-## 2. Environment Configuration
+## Queue workers
 
-In `.env`:
-
-```env
-# Enable dedicated API upload driver per tool
-UPLOADS_DRIVER_HEIC_TO_PDF=api
-UPLOADS_DRIVER_JPG_TO_PDF=api
-UPLOADS_DRIVER_MERGE_PDF=api
-
-# Upload Module Settings
-UPLOADS_DISK=local
-UPLOADS_DIRECTORY=uploads
-UPLOADS_SESSION_TTL_MINUTES=120
-UPLOADS_CONSUMING_TTL_MINUTES=360
-UPLOADS_PART_TTL_MINUTES=30
-UPLOADS_ORPHAN_GRACE_MINUTES=60
-UPLOADS_UPLOADING_STALE_SECONDS=180
-```
-
----
-
-## 3. Background Worker Configuration
-
-Preview/thumbnail generation (for HEIC and other image files) and file processing jobs run asynchronously via Laravel queues.
-
-### Worker Command
-Run the queue worker with explicit flags for `heavy`, `default`, and `thumbnails` queues:
+Local development and the Composer `dev` script use a worker listening on the processing and thumbnail queues:
 
 ```bash
 php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
 ```
 
-### Process Priority
-To prevent CPU-intensive image decoding and thumbnail/preview generation from starving web request threads:
+The root `compose.yaml` uses a combined worker for `heavy,default,thumbnails`. The Azure Compose definition separates processing (`heavy,default`) and thumbnail (`thumbnails`) workers. All relevant workers must use the same database/queue backend and shared private storage as the application service.
 
-- **Linux / systemd**:
-  Run the worker under `nice -n 10` or configure `Nice=10` in the systemd service file:
-  ```ini
-  [Unit]
-  Description=Laravel Queue Worker
-  After=network.target
+## Deployment checks
 
-  [Service]
-  User=www-data
-  Group=www-data
-  Restart=always
-  Nice=10
-  ExecStart=/usr/bin/php /var/www/pdf-project/artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
+Before deployment, ensure migrations have been applied, the configured upload disk is private and writable, web server/PHP request-body limits accommodate the largest enabled profile, and workers are consuming the configured queue names. `php artisan uploads:doctor` can check upload storage, schema, and configured queue health when its dependencies and database are available.
 
-  [Install]
-  WantedBy=multi-user.target
-  ```
+For Nginx/PHP-FPM deployments, set request size and timeouts in accordance with the largest permitted profile and the expected network conditions. Keep request buffering and storage private unless the deployment’s security review establishes another safe configuration. Do not expose storage paths as public URLs.
 
-- **Windows**:
-  Run worker processes with BelowNormal priority:
-  ```powershell
-  $p = Start-Process php -ArgumentList 'artisan','queue:work','--queue=heavy,default,thumbnails','--tries=2','--max-time=3600','--sleep=1' -PassThru
-  $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
-  ```
+## Retry and failure behavior
 
-### Production Multi-Service Worker Topology (`compose.yaml` / Azure Container Apps)
-In production, queue workers are partitioned into two distinct services to insulate file processing jobs from thumbnail decoding:
-1. **Primary Worker (`worker`)**:
-   - Queues: `--queue=heavy,default`
-   - Handles asynchronous PDF manipulation, conversion, and heavy processing jobs.
-2. **Thumbnail Worker (`worker-thumbnails`)**:
-   - Queues: `--queue=thumbnails --sleep=1 --max-time=3600 --max-jobs=500`
-   - CPU-governed with `nice -n 10` (single replica) to decode HEIC/image previews without resource contention.
+The shared processing lifecycle tracks job state and differentiates deterministic input/validation failures from retryable transient failures. Clients should reconcile the session manifest and job status after an ambiguous network timeout before retrying a commit. The API and job lifecycle must prevent ownership bypass and duplicate processing; do not implement client retries that create a second independent session blindly.
 
-### Development & Local Worker Topology
-In local development, CI, and test scripts (`composer.json`, `scripts/dev-worker.ps1`, `tests/e2e/global-setup.js`), a unified worker process is used:
-```bash
-php artisan queue:work --queue=heavy,default,thumbnails --tries=2 --max-time=3600 --sleep=1
-```
+## Cache and retention
 
----
+- Upload sessions, incomplete parts, and derivatives have independent configured lifetimes.
+- Processed outputs and PDF preview cache use `config/fileprocessor.php` retention settings.
+- The Laravel scheduler should run regularly in deployment so scheduled cleanup executes. The `app:cleanup-expired` command can also be run explicitly.
+- `/csrf-token` is the application’s fresh CSRF token endpoint for clients recovering from CSRF expiry; keep it private/no-store as configured.
 
-## 4. Deployment Pre-Flight Checks (`uploads:doctor`) & Heartbeat Monitoring
+## Guest rate limiting
 
-Before deploying or switching tool upload drivers to `api`, execute the read-only pre-flight doctor check:
+`GUEST_IP_HOURLY_LIMIT` defaults to `0` (disabled). If enabled, review trusted-proxy configuration for the deployment first; misconfigured proxy trust can group unrelated clients behind a proxy/NAT under the same apparent address. This limiter applies to guest file reservations, not session creation, binary upload, or manifest reads.
 
-```bash
-php artisan uploads:doctor
-```
+## Operational verification
 
-This command inspects:
-1. **Database Migrations**: Verifies `upload_sessions` and `upload_files` tables exist along with required columns (`attempt_token`, `last_progress_at`).
-2. **Upload Disk Writability**: Verifies the configured `uploads.disk` and upload directory are writable by creating, validating, and removing a temporary probe file.
-3. **Driver Flags**: Validates that all tool drivers configured under `config/uploads.php` contain valid values (`livewire` or `api`).
-4. **Queue Worker Health & Heartbeats**:
-   - Checks whether pending jobs older than 60 seconds exist on any queue.
-   - When queue heartbeat monitoring is enabled (`config('uploads.heartbeat.enabled')`, env `UPLOADS_QUEUE_HEARTBEAT=true`), scheduled `QueueHeartbeatJob` instances write `queue_heartbeat:<queue>` timestamps every minute.
-   - `uploads:doctor` inspects each monitored queue (`config('uploads.heartbeat.queues')`) and outputs a warning if a queue's heartbeat is missing or older than 180 seconds.
-
-**Exit Code**: Exits `0` on success. Exits `1` on failure (e.g. missing migrations, read-only disk, or invalid driver configuration).
-
----
-
-## 5. Queue Retry & Failure Classification (`ProcessFileJob`)
-
-`ProcessFileJob` enforces strict distinction between deterministic and transient errors:
-- **Max Tries & Backoff**: Configured via `config('fileprocessor.queues.job_max_retries', 3)` with exponential backoff `$backoff = [5, 20]`.
-- **Deterministic Failures**: Errors caused by corrupt input files, password-protected/encrypted PDFs, invalid file contents, unsupported fonts, or daily quota limits (`InvalidArgumentException`, `UnsupportedPdfFontException`, `DailyQuotaExceededException`, and FPDI parser exceptions) fail immediately on attempt 1. The job releases quota idempotently and invokes `$this->fail($e)` without consuming retry attempts.
-- **Transient Failures**: Network timeouts, database deadlocks, or transient I/O errors log a warning and rethrow without updating job status. Intermediate attempts remain in `PROCESSING` status (never falsely displaying `FAILED` to the user). The final state transition to `FAILED` and idempotent quota release is handled in `failed()`.
-
----
-
-## 6. Cache Policies & TTLs
-
-1. **PDF Preview Cache**:
-   - Governed by `config('fileprocessor.retention.preview_cache_retention_minutes')` (env `FP_PREVIEW_CACHE_RETENTION_MINUTES`, default `120` minutes).
-   - Cleaned up periodically by `php artisan app:cleanup-expired`.
-2. **Clerk Profile Cache**:
-   - Governed by `config('auth.clerk.profile_cache_ttl')` (default `300` seconds).
-   - Only necessary user identity fields (`id`, `first_name`, `last_name`, `email_addresses`) are stored.
-   - Missing or unresolvable profiles are negative-cached for 30 seconds (`auth.clerk.profile_negative_cache_ttl`) using a sentinel record (`['__clerk_not_found' => true]`) to prevent repeated HTTP hammering.
-   - Profile cache entries are immediately purged on user logout and account deletion via `ClerkSessionService::forgetProfile()`.
-3. **CSRF Token Endpoint**:
-   - `/csrf-token` returns `Cache-Control: no-store, private` to prevent intermediate caching and ensure fresh token acquisition upon 419 recovery.
-
----
-
-## 7. Web Server (Nginx & PHP-FPM) Configuration
-
-### Nginx Location Block
-For `/uploads/sessions/*/files/*`, configure specific buffering, timeout, and upload body limits:
-
-```nginx
-# Dedicated Upload API Location
-location ~* ^/uploads/sessions/[^/]+/files/[^/]+$ {
-    # Match application file limits (50MB file size + headers)
-    client_max_body_size 51m;
-    client_body_timeout 120s;
-
-    # Keep request buffering ON: Nginx buffers incoming client chunks before
-    # handing off to PHP-FPM, insulating worker processes from slow clients.
-    fastcgi_request_buffering on;
-
-    include fastcgi_params;
-    fastcgi_pass unix:/var/run/php/php8.3-fpm-uploads.sock;
-    fastcgi_param SCRIPT_FILENAME $document_root/index.php;
-    fastcgi_read_timeout 120s;
-}
-```
-
-### Dedicated PHP-FPM Pool
-It is recommended to define a dedicated PHP-FPM pool (`php8.3-fpm-uploads.sock`) for upload endpoints:
-
-```ini
-; /etc/php/8.3/fpm/pool.d/uploads.conf
-[uploads]
-user = www-data
-group = www-data
-listen = /var/run/php/php8.3-fpm-uploads.sock
-listen.owner = www-data
-listen.group = www-data
-
-pm = static
-pm.max_children = 4
-pm.max_requests = 1000
-
-request_terminate_timeout = 180s
-```
-
----
-
-## 8. Rollback Procedure
-
-The rollout is completely reversible and requires zero code deployment to roll back.
-
-### Instant Rollback to Livewire Flow:
-1. Update `.env` to revert any or all tools to the `livewire` driver:
-   ```env
-   # Roll back individual tools as needed, or all together:
-   UPLOADS_DRIVER_HEIC_TO_PDF=livewire
-   UPLOADS_DRIVER_JPG_TO_PDF=livewire
-   UPLOADS_DRIVER_MERGE_PDF=livewire
-   ```
-2. Clear/reload configuration cache:
-   ```bash
-   php artisan config:clear
-   ```
-3. Reload PHP-FPM:
-   ```bash
-   sudo systemctl reload php8.3-fpm
-   ```
-
-### State Safety during Rollback:
-- Active in-flight Livewire uploads will continue on the legacy pipeline.
-- Existing files stored in `storage/app/uploads/` from API sessions will naturally expire and be pruned by `php artisan uploads:prune` without affecting user quotas.
-- Database records in `upload_sessions` and `upload_files` maintain relational integrity and will be reclaimed automatically.
-
----
-
-## 9. Guest IP Rate Limiting
-
-The guest IP hourly rate limiter (`quota.guest_ip_hourly_limit`, env `GUEST_IP_HOURLY_LIMIT`, default `0` = disabled) protects the system against cookie-clearing quota abuse loops by counting guest file reservations per IP / subnet (/64 for IPv6).
-
-> [!WARNING]
-> Do not enable `GUEST_IP_HOURLY_LIMIT` unless the trusted-proxy configuration was verified in the target environment. If trusted proxies are misconfigured, multiple legitimate users behind reverse proxies or NAT gateways may be erroneously grouped into a single IP. The recommended minimum when enabled is 200 per hour (e.g., a university NAT).
->
-> The limiter is consulted ONLY when a guest file job is reserved (never at session creation, binary PUT, or manifest polling). Authenticated users are never restricted by this limiter.
-
+After deploying, verify session creation and retrieval, a small upload for each enabled profile, preview/thumbnail retrieval, processing queue completion, download authorization, and cleanup. Check both guest session ownership and authenticated ownership where sign-in is enabled. Confirm the workers consume `heavy`, `default`, and `thumbnails` according to the deployed topology.

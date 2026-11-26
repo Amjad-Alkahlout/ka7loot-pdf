@@ -31,7 +31,7 @@ services:
       DB_DATABASE: /tmp/test.sqlite
       QUEUE_CONNECTION: database
       SESSION_DRIVER: file
-      CACHE_STORE: file
+      CACHE_STORE: database
     volumes:
       - .:/var/www/html
       - e2e_storage:/var/www/html/storage
@@ -49,7 +49,7 @@ services:
     image: documorph-app:latest
     container_name: ka7loot_e2e_worker
     restart: unless-stopped
-    command: php artisan queue:work --queue=default,thumbnails --tries=2
+    command: php artisan queue:work --queue=heavy,default,thumbnails --tries=2
     environment:
       APP_ENV: local
       APP_KEY: base64:k29ldmaHFSMxJ22gmLm9UjYV/SHScP8ZPAPT8UsBpmw=
@@ -61,7 +61,7 @@ services:
       DB_DATABASE: /tmp/test.sqlite
       QUEUE_CONNECTION: database
       SESSION_DRIVER: file
-      CACHE_STORE: file
+      CACHE_STORE: database
     volumes:
       - .:/var/www/html
       - e2e_storage:/var/www/html/storage

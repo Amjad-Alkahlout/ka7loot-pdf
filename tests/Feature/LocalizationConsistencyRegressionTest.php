@@ -9,7 +9,6 @@ use App\Livewire\Tools\CompressPdfComponent;
 use App\Models\FileJob;
 use App\Models\ProcessedFile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\App;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -248,19 +247,15 @@ class LocalizationConsistencyRegressionTest extends TestCase
      */
     public function test_target_size_validation_messages_are_properly_localized(): void
     {
-        $fakePdf = UploadedFile::fake()->create('sample.pdf', 500, 'application/pdf');
-        $fakeImg = UploadedFile::fake()->image('sample.jpg', 600, 600)->size(500);
-
         foreach (['ar', 'en'] as $locale) {
             App::setLocale($locale);
 
             // Compress PDF: invalid target
-            $compPdf = Livewire::test(CompressPdfComponent::class);
-            $compPdf->set('upload', $fakePdf);
-            $compPdf->set('compressionMethod', 'target');
-            $compPdf->set('targetValue', -10);
-            $compPdf->call('process');
-            $compPdf->assertHasErrors(['targetValue']);
+            $compPdf = Livewire::test(CompressPdfComponent::class)
+                ->set('compressionMethod', 'target')
+                ->set('targetValue', -10)
+                ->call('commitApiUpload', 'missing-session', ['missing-file'])
+                ->assertHasErrors(['targetValue']);
 
             $errorsPdf = $compPdf->errors()->get('targetValue');
             foreach ($errorsPdf as $err) {
@@ -272,12 +267,11 @@ class LocalizationConsistencyRegressionTest extends TestCase
             }
 
             // Compress Image: invalid target
-            $compImg = Livewire::test(CompressImageComponent::class);
-            $compImg->set('upload', $fakeImg);
-            $compImg->set('compressionMethod', 'target');
-            $compImg->set('targetValue', -10);
-            $compImg->call('process');
-            $compImg->assertHasErrors(['targetValue']);
+            $compImg = Livewire::test(CompressImageComponent::class)
+                ->set('compressionMethod', 'target')
+                ->set('targetValue', -10)
+                ->call('commitApiUpload', 'missing-session', ['missing-file'])
+                ->assertHasErrors(['targetValue']);
 
             $errorsImg = $compImg->errors()->get('targetValue');
             foreach ($errorsImg as $err) {

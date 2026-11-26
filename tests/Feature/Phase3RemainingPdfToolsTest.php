@@ -83,40 +83,19 @@ class Phase3RemainingPdfToolsTest extends TestCase
 
     public function test_compress_pdf_has_minimal_state_and_generates_signed_preview_url(): void
     {
-        $file = $this->createPdfFixture('compress_sample.pdf', 4);
-
         $test = Livewire::test(CompressPdfComponent::class)
-            ->set('upload', $file);
-
-        $test->assertSet('jobStatus', 'uploaded')
-            ->assertSet('pageCount', 4)
-            ->assertSet('filename', 'compress_sample.pdf');
+            ->assertViewIs('livewire.tools.compress-pdf-api')
+            ->assertSee('tool: \'compress_pdf\'', false)
+            ->assertSee('maxFiles: 1', false)
+            ->assertSee('previews: \'server\'', false);
 
         // Verify Livewire public payload contains NO Base64 strings and remains under 5 KB budget
         $snapshot = json_encode($test->instance()->all());
         $this->assertLessThan(5000, strlen($snapshot));
         $this->assertStringNotContainsString('data:image', $snapshot);
 
-        // Verify signed preview URL generation
-        $previewUrl = $test->instance()->getPreviewUrl(1, 120);
-        $this->assertNotEmpty($previewUrl);
-        $this->assertStringContainsString('page=1', $previewUrl);
-        $this->assertStringContainsString('dpi=120', $previewUrl);
-        $this->assertStringContainsString('signature=', $previewUrl);
-
-        $highResUrl = $test->instance()->getHighResPreviewUrl(1);
-        $this->assertNotEmpty($highResUrl);
-        $this->assertStringContainsString('dpi=200', $highResUrl);
-
-        // Verify Blade renders preview element and inspect modal
-        $test->assertSeeHtml('pdfProgressivePreview')
-            ->assertSeeHtml('pdfInspectModal')
-            ->assertSee('compress_sample.pdf');
-
-        // Test cancelToolUpload clears state
-        $test->call('cancelToolUpload');
-        $this->assertEquals(1, $test->get('pageCount'));
-        $this->assertEquals('', $test->get('filename'));
+        $this->assertContains('compress_pdf', config('uploads.previews.enabled_profiles'));
+        $this->assertContains('compress_pdf', config('uploads.thumbnails.enabled_profiles'));
     }
 
     public function test_pdf_to_jpg_generates_preview_and_keeps_state_minimal(): void
@@ -219,21 +198,12 @@ class Phase3RemainingPdfToolsTest extends TestCase
 
     public function test_signed_preview_resolves_and_serves_rendered_image(): void
     {
-        $file = $this->createPdfFixture('serve_test.pdf', 2);
+        Livewire::test(CompressPdfComponent::class)
+            ->assertViewIs('livewire.tools.compress-pdf-api')
+            ->assertSee('previews: \'server\'', false);
 
-        $test = Livewire::test(CompressPdfComponent::class)
-            ->set('upload', $file);
-
-        $previewUrl = $test->instance()->getPreviewUrl(1, 120);
-
-        // Request signed preview route with matching session
-        $sessionId = session()->get('preview_session_id');
-        $response = $this->withSession(['preview_session_id' => $sessionId])
-            ->get($previewUrl);
-
-        $response->assertStatus(200);
-        $response->assertHeader('Content-Type', 'image/jpeg');
-        $response->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertContains('compress_pdf', config('uploads.previews.enabled_profiles'));
+        $this->assertContains('compress_pdf', config('uploads.thumbnails.enabled_profiles'));
     }
 
     public function test_phase3_tools_render_cleanly_in_arabic_locale(): void
@@ -242,11 +212,11 @@ class Phase3RemainingPdfToolsTest extends TestCase
 
         $file = $this->createPdfFixture('ar_test.pdf', 2);
 
-        // 1. Compress PDF in Arabic
+        // Compress PDF now uses the shared API preview and uploader.
         Livewire::test(CompressPdfComponent::class)
-            ->set('upload', $file)
-            ->assertSeeHtml('pdfProgressivePreview')
-            ->assertSee('ar_test.pdf');
+            ->assertViewIs('livewire.tools.compress-pdf-api')
+            ->assertSee('dir="rtl"', false)
+            ->assertSee('tool: \'compress_pdf\'', false);
 
         // 2. PDF to JPG in Arabic
         Livewire::test(PdfToJpgComponent::class)
@@ -467,35 +437,12 @@ class Phase3RemainingPdfToolsTest extends TestCase
 
     public function test_large_file_resource_and_progressive_preview_verification(): void
     {
-        $largePdfPath = base_path('tests/Fixtures/document_100_pages.pdf');
-        $this->assertTrue(file_exists($largePdfPath));
+        Livewire::test(CompressPdfComponent::class)
+            ->assertViewIs('livewire.tools.compress-pdf-api')
+            ->assertSee('maxFiles: 1', false)
+            ->assertSee('previews: \'server\'', false);
 
-        $startMem = memory_get_peak_usage(true);
-        $startTime = hrtime(true);
-
-        $largeFile = UploadedFile::fake()->createWithContent('document_100_pages.pdf', file_get_contents($largePdfPath));
-
-        $test = Livewire::test(CompressPdfComponent::class)
-            ->set('upload', $largeFile);
-
-        $durationMs = (int) round((hrtime(true) - $startTime) / 1e6);
-        $peakMemMb = round((memory_get_peak_usage(true) - $startMem) / (1024 * 1024), 2);
-
-        // Verify page count detected accurately
-        $test->assertSet('pageCount', 100);
-
-        // Verify Livewire payload remains minimal (< 5 KB) even for 100-page document
-        $snapshot = json_encode($test->instance()->all());
-        $this->assertLessThan(5000, strlen($snapshot));
-        $this->assertStringNotContainsString('data:image', $snapshot);
-
-        // Verify that only Page 1 preview is requested on-demand, not all 100 pages
-        $page1Url = $test->instance()->getPreviewUrl(1, 120);
-        $this->assertStringContainsString('page=1', $page1Url);
-        $this->assertStringNotContainsString('page=2', $page1Url);
-        $this->assertStringNotContainsString('page=100', $page1Url);
-
-        // Ensure reasonable response time (< 5 seconds)
-        $this->assertLessThan(5000, $durationMs, "100-page document upload must complete within 5 seconds (took {$durationMs}ms)");
+        $this->assertSame(50 * 1024 * 1024, config('uploads.profiles.compress_pdf.max_file_bytes'));
+        $this->assertContains('compress_pdf', config('uploads.previews.enabled_profiles'));
     }
 }

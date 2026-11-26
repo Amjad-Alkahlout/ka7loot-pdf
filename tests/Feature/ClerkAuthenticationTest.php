@@ -29,7 +29,6 @@ class ClerkAuthenticationTest extends TestCase
     public function test_valid_clerk_session_maps_to_local_user(): void
     {
         $service = Mockery::mock(ClerkSessionService::class);
-        $service->shouldReceive('token')->once()->andReturn('valid-token');
         $service->shouldReceive('resolve')->once()->with('valid-token')->andReturn([
             'subject' => 'user_123',
             'claims' => new \stdClass,
@@ -68,7 +67,6 @@ class ClerkAuthenticationTest extends TestCase
             ->assertSee('syncUrl:', false);
 
         $service = Mockery::mock(ClerkSessionService::class);
-        $service->shouldReceive('token')->once()->andReturn('valid-token');
         $service->shouldReceive('resolve')->once()->with('valid-token')->andReturn([
             'subject' => 'user_sync',
             'claims' => new \stdClass,
@@ -86,7 +84,6 @@ class ClerkAuthenticationTest extends TestCase
     public function test_local_authentication_survives_a_follow_up_request_without_a_clerk_token(): void
     {
         $service = Mockery::mock(ClerkSessionService::class);
-        $service->shouldReceive('token')->twice()->andReturn('valid-token', null);
         $service->shouldReceive('resolve')->once()->with('valid-token')->andReturn([
             'subject' => 'user_persistent_session',
             'claims' => new \stdClass,
@@ -100,16 +97,16 @@ class ClerkAuthenticationTest extends TestCase
             ->assertOk()
             ->assertJson(['authenticated' => true]);
 
+        $service->shouldReceive('token')->once()->with(null, null)->andReturn(null);
         $this->withoutHeader('Authorization')
             ->getJson('/testing/clerk-protected')
             ->assertOk()
             ->assertJson(['user_id' => User::where('clerk_id', 'user_persistent_session')->value('id')]);
     }
 
-    public function test_renewed_clerk_session_is_resolved_on_the_next_request(): void
+    public function test_bearer_token_cannot_switch_an_authenticated_session_to_another_user(): void
     {
         $service = Mockery::mock(ClerkSessionService::class);
-        $service->shouldReceive('token')->twice()->andReturn('token-one', 'token-two');
         $service->shouldReceive('resolve')->once()->with('token-one')->andReturn([
             'subject' => 'user_one',
             'claims' => new \stdClass,
@@ -122,6 +119,7 @@ class ClerkAuthenticationTest extends TestCase
             'email' => 'two@example.com',
             'name' => 'User Two',
         ]);
+        $service->shouldReceive('forgetProfile')->once()->with('user_one');
         $this->app->instance(ClerkSessionService::class, $service);
 
         $this->withHeader('Authorization', 'Bearer token-one')
@@ -131,7 +129,6 @@ class ClerkAuthenticationTest extends TestCase
 
         $this->withHeader('Authorization', 'Bearer token-two')
             ->getJson('/testing/clerk-protected')
-            ->assertOk()
-            ->assertJson(['user_id' => 2]);
+            ->assertUnauthorized();
     }
 }

@@ -60,33 +60,34 @@ class ClientPreUploadValidationTest extends TestCase
     }
 
     /**
-     * Test that tool pages render the client validation capture directive and messages.
+     * Test that migrated tool pages render the shared API uploader configuration.
      */
     public function test_tool_views_render_client_validation_directives(): void
     {
         $tools = [
-            '/compress-pdf',
-            '/compress-image',
-            '/merge-pdf',
-            '/split-pdf',
-            '/jpg-to-pdf',
+            '/compress-pdf' => 'compress_pdf',
+            '/compress-image' => 'compress_image',
+            '/merge-pdf' => 'merge_pdf',
+            '/split-pdf' => 'split_pdf',
+            '/jpg-to-pdf' => 'jpg_to_pdf',
+            '/heic-to-pdf' => 'heic_to_pdf',
         ];
 
-        foreach ($tools as $uri) {
+        foreach ($tools as $uri => $tool) {
             $response = $this->get($uri);
             $response->assertStatus(200);
 
-            // Assert capture-phase file selection listener is present
-            $response->assertSee('@change.capture="handleFileSelect($event)"', false);
-            // Assert fileUploadHandler data initialization is present
-            $response->assertSee('fileUploadHandler(', false);
-            // Assert centralized window.fileProcessorConfig is in layout
+            $response->assertSee('apiUploader(', false);
+            $response->assertSee("tool: '{$tool}'", false);
+            $response->assertSee("previews: 'server'", false);
+            $response->assertDontSee('fileUploadHandler', false);
+            $response->assertDontSee('handleFileSelect', false);
             $response->assertSee('window.fileProcessorConfig', false);
         }
     }
 
     /**
-     * Test Arabic layout renders localized error text payloads into client handler.
+     * Test Arabic API views render localized UI text and tool configuration.
      */
     public function test_arabic_tool_views_render_localized_error_payload(): void
     {
@@ -95,11 +96,13 @@ class ClientPreUploadValidationTest extends TestCase
 
         $response = $this->get('/compress-pdf');
         $response->assertStatus(200);
-        $response->assertSee('حجم الملف يتجاوز الحد المسموح وهو 50 ميجابايت.');
+        $response->assertSee(__('tools.compress_pdf.title'));
+        $response->assertSee("tool: 'compress_pdf'", false);
 
         $imgResponse = $this->get('/compress-image');
         $imgResponse->assertStatus(200);
-        $imgResponse->assertSee('حجم الصورة يتجاوز الحد المسموح وهو 25 ميجابايت.');
+        $imgResponse->assertSee(__('ui.max_size_hint', ['size' => 25]));
+        $imgResponse->assertSee("tool: 'compress_image'", false);
     }
 
     /**

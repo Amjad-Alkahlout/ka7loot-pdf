@@ -12,18 +12,14 @@ use App\Services\Upload\UploadedFileResolver;
 use App\Services\Upload\UploadSessionService;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 trait UsesApiUploads
 {
     /**
-     * Tool identifier for upload session (e.g., 'heic_to_pdf', 'jpg_to_pdf', 'merge_pdf').
+     * Tool identifier for upload session.
      */
     abstract protected function getUploadToolKey(): string;
-
-    /**
-     * Configuration key for driver flag (e.g., 'uploads.drivers.heic_to_pdf').
-     */
-    abstract protected function getUploadDriverFlag(): string;
 
     /**
      * Eloquent ToolType enum value for the tool job.
@@ -31,13 +27,15 @@ trait UsesApiUploads
     abstract protected function getToolType(): ToolType;
 
     /**
-     * Build input_metadata payload for the FileJob, matching legacy path shape.
+     * Build input_metadata payload for the FileJob.
      *
-     * @param array<string> $storedFiles List of filenames inside the job directory
-     * @param int $totalBytes Sum of file sizes in bytes
+     * @param array<string> $storedFiles
      * @return array<string, mixed>
      */
-    abstract protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array;
+    abstract protected function buildJobInputMetadata(
+        array $storedFiles,
+        int $totalBytes
+    ): array;
 
     /**
      * Validate component options prior to committing the upload session.
@@ -46,7 +44,17 @@ trait UsesApiUploads
      */
     protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
     {
-        // Default: no additional options to validate
+        // Default: no additional options to validate.
+    }
+
+    /**
+     * Prepare tool-specific options after uploaded files are resolved.
+     *
+     * @param array<int, array<string, mixed>> $resolvedFiles
+     */
+    protected function prepareOptionsForResolvedFiles(array $resolvedFiles): void
+    {
+        // Default: no additional preparation required.
     }
 
     /**
@@ -65,6 +73,7 @@ trait UsesApiUploads
     protected function resolveFileExtension(array $resolvedFile): string
     {
         $mime = strtolower((string) ($resolvedFile['detected_mime'] ?? ''));
+
         $mimeMap = [
             'image/heic' => 'heic',
             'image/heif' => 'heif',
@@ -81,16 +90,12 @@ trait UsesApiUploads
             return $mimeMap[$mime];
         }
 
-        $ext = pathinfo((string) ($resolvedFile['original_name'] ?? ''), PATHINFO_EXTENSION);
-        return strtolower($ext) ?: 'bin';
-    }
+        $ext = pathinfo(
+            (string) ($resolvedFile['original_name'] ?? ''),
+            PATHINFO_EXTENSION
+        );
 
-    /**
-     * Error message displayed when the upload driver is not enabled.
-     */
-    protected function getUploadDisabledErrorMessage(): string
-    {
-        return 'API upload driver is not enabled for this tool.';
+        return strtolower($ext) ?: 'bin';
     }
 
     /**
@@ -99,6 +104,7 @@ trait UsesApiUploads
     public function restoreActiveJob(): void
     {
         $jobId = session()->get($this->getActiveJobSessionKey());
+
         if (! $jobId) {
             return;
         }
@@ -108,6 +114,7 @@ trait UsesApiUploads
 
         if (! $job || $job->isExpired()) {
             session()->forget($this->getActiveJobSessionKey());
+
             $this->fileJobId = null;
             $this->jobStatus = 'empty';
 
@@ -133,13 +140,7 @@ trait UsesApiUploads
      */
     public function commitApiUpload(string $sessionId, array $orderedFileIds): void
     {
-        if (config($this->getUploadDriverFlag()) !== 'api') {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = $this->getUploadDisabledErrorMessage();
-
-            return;
-        }
-
+        $this->resetToolSpecificFileMetadata();
         $this->validateOptionsBeforeCommit($orderedFileIds);
 
         $this->jobStatus = 'processing';
@@ -150,6 +151,7 @@ trait UsesApiUploads
         $owner = $sessionService->resolveOwner(request());
 
         $session = UploadSession::find($sessionId);
+
         if (! $session || ! $session->isOwnedBy($owner['user_id'], $owner['guest_key'])) {
             $this->jobStatus = 'failed';
             $this->errorMessage = __('ui.error_processing_generic');
@@ -172,38 +174,82 @@ trait UsesApiUploads
 
         try {
             $resolver = app(UploadedFileResolver::class);
-            $resolvedFiles = $resolver->forProcessing($sessionId, $orderedFileIds, $owner);
+
+            $resolvedFiles = $resolver->forProcessing(
+                $sessionId,
+                $orderedFileIds,
+                $owner
+            );
 
             if (empty($resolvedFiles)) {
                 throw new \RuntimeException('No files to process.');
             }
 
+            /*
+             * Prepare tool-specific data from the actual server-side files.
+             * For Split PDF, this reads the real PDF page count.
+             */
+            $this->prepareOptionsForResolvedFiles($resolvedFiles);
+
+            /*
+             * Validate options again after tool-specific data is available.
+             */
+            $this->validateOptionsBeforeCommit($orderedFileIds);
+
             $storage->getJobDirectory($jobId);
             $jobDirCreated = true;
 
-            $targetDisk = Storage::disk(config('fileprocessor.storage.disk', 'local'));
-            $tempPath = config('fileprocessor.storage.temp_path', 'secure_temp');
+            $targetDisk = Storage::disk(
+                config('fileprocessor.storage.disk', 'local')
+            );
+
+            $tempPath = config(
+                'fileprocessor.storage.temp_path',
+                'secure_temp'
+            );
+
             $storedFiles = [];
             $totalBytes = 0;
 
             foreach ($resolvedFiles as $index => $resolved) {
-                $padIndex = str_pad((string) ($index + 1), 3, '0', STR_PAD_LEFT);
+                $padIndex = str_pad(
+                    (string) ($index + 1),
+                    3,
+                    '0',
+                    STR_PAD_LEFT
+                );
+
                 $ext = $this->resolveFileExtension($resolved);
+
                 $serverFileName = "{$padIndex}_{$resolved['id']}.{$ext}";
+
                 $destinationRelativePath = "{$tempPath}/{$jobId}/{$serverFileName}";
 
-                $copied = copy($resolved['absolute_path'], $targetDisk->path($destinationRelativePath));
+                $copied = copy(
+                    $resolved['absolute_path'],
+                    $targetDisk->path($destinationRelativePath)
+                );
+
                 if (! $copied) {
-                    throw new \RuntimeException("Failed to copy file [{$resolved['id']}] to job directory.");
+                    throw new \RuntimeException(
+                        "Failed to copy file [{$resolved['id']}] to job directory."
+                    );
                 }
 
                 $storedFiles[] = $serverFileName;
                 $totalBytes += (int) $resolved['size'];
             }
 
-            $metadata = $this->buildJobInputMetadata($storedFiles, $totalBytes);
+            $metadata = $this->buildJobInputMetadata(
+                $storedFiles,
+                $totalBytes
+            );
 
-            $retentionMinutes = config('fileprocessor.retention.file_retention_minutes', 60);
+            $retentionMinutes = config(
+                'fileprocessor.retention.file_retention_minutes',
+                60
+            );
+
             $job = FileJob::create([
                 'id' => $jobId,
                 'tool_type' => $this->getToolType(),
@@ -214,14 +260,39 @@ trait UsesApiUploads
             ]);
 
             $this->fileJobId = $job->id;
-            session()->put($this->getActiveJobSessionKey(), $job->id);
+
+            session()->put(
+                $this->getActiveJobSessionKey(),
+                $job->id
+            );
 
             $dispatcher = app(DispatchFileJobAction::class);
-            $dispatcher->execute($job, (int) round($totalBytes / 1024), count($storedFiles));
+
+            $dispatcher->execute(
+                $job,
+                (int) round($totalBytes / 1024),
+                count($storedFiles)
+            );
 
             $sessionService->markConsumed($session);
 
             $this->pollJobStatus();
+
+        } catch (ValidationException $e) {
+            /*
+             * Validation failed before job creation.
+             * Release the upload claim and let Livewire display the errors.
+             */
+            try {
+                $sessionService->releaseClaim($session);
+            } catch (\Throwable) {
+            }
+
+            $this->jobStatus = 'empty';
+            $this->statusMessage = null;
+
+            throw $e;
+
         } catch (\Throwable $e) {
             session()->forget($this->getActiveJobSessionKey());
 
@@ -243,15 +314,14 @@ trait UsesApiUploads
     }
 
     /**
-     * Reset tool upload, clearing active session references and dispatching Alpine reset event.
+     * Reset tool upload, clearing active session references
+     * and dispatching Alpine reset event.
      */
     public function resetUpload(): void
     {
         session()->forget($this->getActiveJobSessionKey());
 
-        if (config($this->getUploadDriverFlag()) === 'api') {
-            $this->dispatch('api-uploader-reset');
-        }
+        $this->dispatch('api-uploader-reset');
 
         parent::resetUpload();
     }
@@ -262,6 +332,7 @@ trait UsesApiUploads
     public function resetWorkflow(): void
     {
         session()->forget($this->getActiveJobSessionKey());
+
         parent::resetWorkflow();
     }
 
@@ -271,6 +342,20 @@ trait UsesApiUploads
     public function deleteNow(FileStorageManager $storage): void
     {
         session()->forget($this->getActiveJobSessionKey());
+
         parent::deleteNow($storage);
+    }
+
+    /**
+     * Clear lingering file-specific metrics prior to processing a new upload.
+     */
+    protected function resetToolSpecificFileMetadata(): void
+    {
+        if (property_exists($this, 'fileSizeBytes')) {
+            $this->fileSizeBytes = 0;
+        }
+        if (property_exists($this, 'pageCount')) {
+            $this->pageCount = 0;
+        }
     }
 }

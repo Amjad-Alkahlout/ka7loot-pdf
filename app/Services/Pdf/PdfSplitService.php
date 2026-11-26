@@ -2,13 +2,21 @@
 
 namespace App\Services\Pdf;
 
+use App\Services\System\SystemBinaryDetector;
 use InvalidArgumentException;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 
 class PdfSplitService
 {
+    public function __construct(
+        protected ?SystemBinaryDetector $detector = null,
+    ) {
+        $this->detector = $detector ?? app(SystemBinaryDetector::class);
+    }
+
     /**
-     * Get the total page count of a PDF file using FPDI.
+     * Get the total page count of a PDF file using pdfinfo or FPDI with Ghostscript fallback.
      *
      * @param string $sourcePath
      * @return int
@@ -19,10 +27,46 @@ class PdfSplitService
             throw new InvalidArgumentException("Source PDF not found: {$sourcePath}");
         }
 
+        // 1. Try fast and robust pdfinfo (supports all PDF versions & modern stream compression)
+        $pdfinfo = $this->detector?->getPdfinfoPath();
+        if ($pdfinfo) {
+            try {
+                $process = new Process([$pdfinfo, $sourcePath]);
+                $process->setTimeout(10);
+                $process->run();
+                if ($process->isSuccessful() && preg_match('/^Pages:\s+(\d+)/m', $process->getOutput(), $m)) {
+                    $count = (int) $m[1];
+                    if ($count > 0) {
+                        return $count;
+                    }
+                }
+            } catch (\Throwable) {
+                // Fall back to FPDI
+            }
+        }
+
+        // 2. Try FPDI native parser
         try {
             $reader = new RotatableFpdi();
             return (int) $reader->setSourceFile($sourcePath);
         } catch (\Throwable $e) {
+            // 3. Fallback for modern compressed PDFs if Ghostscript is available
+            if ($this->isUnsupportedCompression($e) && $this->detector?->hasGhostscript()) {
+                $normalized = null;
+                try {
+                    $normalized = $this->normalizeWithGhostscript($sourcePath);
+                    $reader = new RotatableFpdi();
+                    return (int) $reader->setSourceFile($normalized);
+                } catch (\Throwable) {
+                    // Ignore, rethrow original
+                } finally {
+                    if ($normalized && file_exists($normalized)) {
+                        @unlink($normalized);
+                        @rmdir(dirname($normalized));
+                    }
+                }
+            }
+
             throw new RuntimeException("Failed to read PDF page count: {$e->getMessage()}", 0, $e);
         }
     }
@@ -324,36 +368,53 @@ class PdfSplitService
             mkdir($outputDir, 0777, true);
         }
 
-        $results = [];
-
         try {
-            $reader = new RotatableFpdi();
-            $pageCount = $reader->setSourceFile($sourcePath);
-
-            for ($pageNo = 1; $pageNo <= $pageCount; $pageNo++) {
-                $pdf = new RotatableFpdi();
-                $pdf->setSourceFile($sourcePath);
-                $templateId = $pdf->importPage($pageNo);
-                $size = $pdf->getTemplateSize($templateId);
-
-                $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
-                $pdf->useTemplate($templateId);
-
-                $filename = sprintf("%s_%03d.pdf", $prefix, $pageNo);
-                $outPath = $outputDir . DIRECTORY_SEPARATOR . $filename;
-                $pdf->Output($outPath, 'F');
-
-                $results[] = [
-                    'path' => $outPath,
-                    'name' => $filename,
-                    'page' => $pageNo,
-                ];
+            return $this->doSplitAllPages($sourcePath, $outputDir, $prefix);
+        } catch (\Throwable $e) {
+            if ($this->isUnsupportedCompression($e) && $this->detector?->hasGhostscript()) {
+                $normalized = null;
+                try {
+                    $normalized = $this->normalizeWithGhostscript($sourcePath);
+                    return $this->doSplitAllPages($normalized, $outputDir, $prefix);
+                } finally {
+                    if ($normalized && file_exists($normalized)) {
+                        @unlink($normalized);
+                        @rmdir(dirname($normalized));
+                    }
+                }
             }
 
-            return $results;
-        } catch (\Throwable $e) {
             throw new RuntimeException("Splitting all pages failed: {$e->getMessage()}", 0, $e);
         }
+    }
+
+    protected function doSplitAllPages(string $sourcePath, string $outputDir, string $prefix): array
+    {
+        $results = [];
+        $reader = new RotatableFpdi();
+        $pageCount = $reader->setSourceFile($sourcePath);
+
+        for ($pageNo = 1; $pageNo <= $pageCount; $pageNo++) {
+            $pdf = new RotatableFpdi();
+            $pdf->setSourceFile($sourcePath);
+            $templateId = $pdf->importPage($pageNo);
+            $size = $pdf->getTemplateSize($templateId);
+
+            $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
+            $pdf->useTemplate($templateId);
+
+            $filename = sprintf("%s_%03d.pdf", $prefix, $pageNo);
+            $outPath = $outputDir . DIRECTORY_SEPARATOR . $filename;
+            $pdf->Output($outPath, 'F');
+
+            $results[] = [
+                'path' => $outPath,
+                'name' => $filename,
+                'page' => $pageNo,
+            ];
+        }
+
+        return $results;
     }
 
     /**
@@ -379,36 +440,96 @@ class PdfSplitService
         }
 
         try {
-            $pdf = new RotatableFpdi();
-            $pageCount = $pdf->setSourceFile($sourcePath);
-
-            $extracted = 0;
-            foreach ($pages as $pageNo) {
-                if ($pageNo < 1 || $pageNo > $pageCount) {
-                    continue;
-                }
-
-                $templateId = $pdf->importPage($pageNo);
-                $size = $pdf->getTemplateSize($templateId);
-
-                $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
-                $pdf->useTemplate($templateId);
-                $extracted++;
-            }
-
-            if ($extracted === 0) {
-                throw new RuntimeException("No matching pages could be extracted.");
-            }
-
-            $pdf->Output($outputPath, 'F');
-
-            return [
-                'output_path'     => $outputPath,
-                'extracted_pages' => $extracted,
-                'size_bytes'      => (int) filesize($outputPath),
-            ];
+            return $this->doExtractPages($sourcePath, $outputPath, $pages);
         } catch (\Throwable $e) {
+            if ($this->isUnsupportedCompression($e) && $this->detector?->hasGhostscript()) {
+                $normalized = null;
+                try {
+                    $normalized = $this->normalizeWithGhostscript($sourcePath);
+                    return $this->doExtractPages($normalized, $outputPath, $pages);
+                } finally {
+                    if ($normalized && file_exists($normalized)) {
+                        @unlink($normalized);
+                        @rmdir(dirname($normalized));
+                    }
+                }
+            }
+
             throw new RuntimeException("Extracting pages failed: {$e->getMessage()}", 0, $e);
         }
+    }
+
+    protected function doExtractPages(string $sourcePath, string $outputPath, array $pages): array
+    {
+        $pdf = new RotatableFpdi();
+        $pageCount = $pdf->setSourceFile($sourcePath);
+
+        $extracted = 0;
+        foreach ($pages as $pageNo) {
+            if ($pageNo < 1 || $pageNo > $pageCount) {
+                continue;
+            }
+
+            $templateId = $pdf->importPage($pageNo);
+            $size = $pdf->getTemplateSize($templateId);
+
+            $pdf->AddPage($size['orientation'], [$size['width'], $size['height']]);
+            $pdf->useTemplate($templateId);
+            $extracted++;
+        }
+
+        if ($extracted === 0) {
+            throw new RuntimeException("No matching pages could be extracted.");
+        }
+
+        $pdf->Output($outputPath, 'F');
+
+        return [
+            'output_path'     => $outputPath,
+            'extracted_pages' => $extracted,
+            'size_bytes'      => (int) filesize($outputPath),
+        ];
+    }
+
+    protected function isUnsupportedCompression(\Throwable $e): bool
+    {
+        $msg = $e->getMessage();
+        return str_contains($msg, 'compression technique') || str_contains($msg, 'FPDI');
+    }
+
+    protected function normalizeWithGhostscript(string $sourcePath): string
+    {
+        $gsPath = $this->detector?->getGhostscriptPath();
+        if (!$gsPath) {
+            throw new RuntimeException("Ghostscript binary not available for PDF normalization.");
+        }
+
+        $tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pdf_norm_' . uniqid('', true);
+        if (!is_dir($tmpDir)) {
+            mkdir($tmpDir, 0777, true);
+        }
+
+        $outPath = $tmpDir . DIRECTORY_SEPARATOR . 'normalized.pdf';
+
+        $process = new Process([
+            $gsPath,
+            '-sDEVICE=pdfwrite',
+            '-dCompatibilityLevel=1.4',
+            '-dNOPAUSE',
+            '-dQUIET',
+            '-dBATCH',
+            "-sOutputFile={$outPath}",
+            $sourcePath,
+        ]);
+        $process->setTimeout(60);
+        $process->run();
+
+        if (!$process->isSuccessful() || !file_exists($outPath) || filesize($outPath) === 0) {
+            @unlink($outPath);
+            @rmdir($tmpDir);
+            throw new RuntimeException("Ghostscript normalization failed: " . $process->getErrorOutput());
+        }
+
+        return $outPath;
     }
 }

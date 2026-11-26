@@ -45,39 +45,39 @@ class HeicToPdfApiComponentTest extends TestCase
         return $ftyp.$meta.$mdat;
     }
 
-    public function test_render_returns_legacy_view_when_flag_is_off(): void
+    public function test_render_always_returns_api_view(): void
     {
-        config(['uploads.drivers.heic_to_pdf' => 'livewire']);
-
-        Livewire::test(HeicToPdfComponent::class)
-            ->assertViewIs('livewire.tools.heic-to-pdf-component');
-    }
-
-    public function test_render_returns_api_view_when_flag_is_api(): void
-    {
-        config(['uploads.drivers.heic_to_pdf' => 'api']);
-
         Livewire::test(HeicToPdfComponent::class)
             ->assertViewIs('livewire.tools.heic-to-pdf-api');
     }
 
-    public function test_commit_api_upload_refuses_when_flag_is_off(): void
+    public function test_reset_upload_dispatches_event(): void
     {
-        config(['uploads.drivers.heic_to_pdf' => 'livewire']);
-
-        Livewire::test(HeicToPdfComponent::class)
-            ->call('commitApiUpload', 'any-session', ['file-1'])
-            ->assertSet('jobStatus', 'failed')
-            ->assertSet('errorMessage', 'API upload driver is not enabled for HEIC to PDF.');
-    }
-
-    public function test_reset_upload_dispatches_event_when_flag_is_api(): void
-    {
-        config(['uploads.drivers.heic_to_pdf' => 'api']);
-
         Livewire::test(HeicToPdfComponent::class)
             ->call('resetUpload')
             ->assertDispatched('api-uploader-reset');
+    }
+
+    public function test_commit_api_upload_requires_at_least_one_file(): void
+    {
+        if (! session()->isStarted()) {
+            session()->start();
+        }
+        $guestKey = hash('sha256', (string) session()->getId());
+
+        $session = UploadSession::create([
+            'guest_key' => $guestKey,
+            'tool' => 'heic_to_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 26214400,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        Livewire::test(HeicToPdfComponent::class)
+            ->call('commitApiUpload', $session->id, [])
+            ->assertHasErrors(['files']);
     }
 
     public function test_commit_api_upload_happy_path_guest(): void
@@ -446,5 +446,132 @@ class HeicToPdfApiComponentTest extends TestCase
         $job = FileJob::where('user_id', $user->id)->first();
         $this->assertNotNull($job);
         $this->assertSame($user->id, $job->user_id);
+    }
+
+    public function test_heic_to_pdf_end_to_end_job_processing_creates_valid_pdf(): void
+    {
+        if (! session()->isStarted()) {
+            session()->start();
+        }
+        $guestKey = hash('sha256', (string) session()->getId());
+
+        $session = UploadSession::create([
+            'guest_key' => $guestKey,
+            'tool' => 'heic_to_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 26214400,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $heicContent = $this->buildSyntheticHeic();
+        $disk = Storage::disk($this->disk);
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
+
+        $file1 = UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-e2e-1',
+            'original_name' => 'photo1.heic',
+            'status' => UploadFile::STATUS_STORED,
+            'stored_size' => strlen($heicContent),
+            'detected_mime' => 'image/heic',
+            'storage_path' => "{$directory}/f1.bin",
+        ]);
+        $disk->put("{$directory}/f1.bin", $heicContent);
+
+        $mockConverter = $this->createMock(\App\Services\Image\HeicConverterService::class);
+        $mockConverter->expects($this->once())
+            ->method('convertToJpeg')
+            ->willReturnCallback(function (string $input, string $output) {
+                $img = imagecreatetruecolor(640, 480);
+                imagejpeg($img, $output, 90);
+                imagedestroy($img);
+
+                return ['output_path' => $output, 'size_bytes' => (int) filesize($output)];
+            });
+        $this->app->instance(\App\Services\Image\HeicConverterService::class, $mockConverter);
+
+        $component = Livewire::test(HeicToPdfComponent::class)
+            ->set('pageSize', 'a4')
+            ->set('orientation', 'auto')
+            ->set('margin', 10.0)
+            ->call('commitApiUpload', $session->id, ['client-e2e-1']);
+
+        $jobId = $component->get('fileJobId');
+        $this->assertNotNull($jobId);
+
+        $fileJob = FileJob::findOrFail($jobId);
+        $this->assertSame(JobStatus::COMPLETED, $fileJob->status);
+        $component->assertSet('jobStatus', 'completed');
+
+        $processed = $fileJob->processedFiles()->first();
+        $this->assertNotNull($processed);
+        $this->assertSame('heic_images_document.pdf', $processed->original_name);
+        $this->assertSame('output_heic.pdf', $processed->stored_filename);
+        $this->assertSame('application/pdf', $processed->mime_type);
+        $this->assertGreaterThan(0, $processed->processed_size_bytes);
+
+        // Verify download availability
+        $storage = app(\App\Services\File\FileStorageManager::class);
+        $jobDir = $storage->getJobDirectory($jobId);
+        $outputFile = $jobDir . DIRECTORY_SEPARATOR . $processed->stored_filename;
+        $this->assertFileExists($outputFile);
+        $this->assertStringStartsWith('%PDF-', file_get_contents($outputFile, false, null, 0, 5));
+    }
+
+    public function test_heic_to_pdf_conversion_failure_leaves_system_in_recoverable_state(): void
+    {
+        if (! session()->isStarted()) {
+            session()->start();
+        }
+        $guestKey = hash('sha256', (string) session()->getId());
+
+        $session = UploadSession::create([
+            'guest_key' => $guestKey,
+            'tool' => 'heic_to_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 26214400,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $heicContent = $this->buildSyntheticHeic();
+        $disk = Storage::disk($this->disk);
+        $directory = config('uploads.directory', 'uploads').'/'.$session->id;
+
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-fail-1',
+            'original_name' => 'photo1.heic',
+            'status' => UploadFile::STATUS_STORED,
+            'stored_size' => strlen($heicContent),
+            'detected_mime' => 'image/heic',
+            'storage_path' => "{$directory}/f1.bin",
+        ]);
+        $disk->put("{$directory}/f1.bin", $heicContent);
+
+        $mockConverter = $this->createMock(\App\Services\Image\HeicConverterService::class);
+        $mockConverter->expects($this->once())
+            ->method('convertToJpeg')
+            ->willThrowException(new \RuntimeException('Wasm memory heap limit reached'));
+        $this->app->instance(\App\Services\Image\HeicConverterService::class, $mockConverter);
+
+        $component = Livewire::test(HeicToPdfComponent::class)
+            ->call('commitApiUpload', $session->id, ['client-fail-1']);
+
+        $jobId = $component->get('fileJobId');
+        $this->assertNotNull($jobId);
+
+        $fileJob = FileJob::findOrFail($jobId);
+        $this->assertSame(JobStatus::FAILED, $fileJob->status);
+        $component->assertSet('jobStatus', 'failed');
+        $this->assertNotEmpty($component->get('errorMessage'));
+
+        // User can reset workflow cleanly after failure
+        $component->call('resetWorkflow');
+        $component->assertSet('jobStatus', 'empty');
+        $this->assertNull(session()->get('active_file_job_heic_to_pdf'));
     }
 }

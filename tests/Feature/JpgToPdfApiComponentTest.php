@@ -42,36 +42,15 @@ class JpgToPdfApiComponentTest extends TestCase
         return "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82";
     }
 
-    public function test_render_returns_legacy_view_when_flag_is_off(): void
+    public function test_render_always_uses_shared_api_upload_view(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'livewire']);
-
         Livewire::test(JpgToPdfComponent::class)
-            ->assertViewIs('livewire.tools.jpg-to-pdf-component');
+            ->assertViewIs('livewire.tools.jpg-to-pdf-api')
+            ->assertDontSee('wire:model="uploads"', false);
     }
 
-    public function test_render_returns_api_view_when_flag_is_api(): void
+    public function test_reset_upload_dispatches_shared_api_reset_event(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
-
-        Livewire::test(JpgToPdfComponent::class)
-            ->assertViewIs('livewire.tools.jpg-to-pdf-api');
-    }
-
-    public function test_commit_api_upload_refuses_when_flag_is_off(): void
-    {
-        config(['uploads.drivers.jpg_to_pdf' => 'livewire']);
-
-        Livewire::test(JpgToPdfComponent::class)
-            ->call('commitApiUpload', 'any-session', ['file-1'])
-            ->assertSet('jobStatus', 'failed')
-            ->assertSet('errorMessage', 'API upload driver is not enabled for JPG to PDF.');
-    }
-
-    public function test_reset_upload_dispatches_event_when_flag_is_api(): void
-    {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
-
         Livewire::test(JpgToPdfComponent::class)
             ->call('resetUpload')
             ->assertDispatched('api-uploader-reset');
@@ -79,7 +58,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_happy_path_guest(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
         Queue::fake();
 
         if (! session()->isStarted()) {
@@ -168,7 +146,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_fails_on_foreign_session(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
 
         $session = UploadSession::create([
             'guest_key' => 'foreign-guest-key',
@@ -190,7 +167,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_fails_on_not_open_session(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
 
         if (! session()->isStarted()) {
             session()->start();
@@ -216,7 +192,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_fails_on_missing_or_non_stored_id(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
 
         if (! session()->isStarted()) {
             session()->start();
@@ -250,7 +225,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_quota_exceeded_releases_claim(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
 
         if (! session()->isStarted()) {
             session()->start();
@@ -314,7 +288,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_file_deleted_between_upload_and_commit(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
 
         if (! session()->isStarted()) {
             session()->start();
@@ -353,7 +326,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_double_commit_second_fails_cleanly(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
         Queue::fake();
 
         if (! session()->isStarted()) {
@@ -402,7 +374,6 @@ class JpgToPdfApiComponentTest extends TestCase
 
     public function test_commit_api_upload_authenticated_user_variant(): void
     {
-        config(['uploads.drivers.jpg_to_pdf' => 'api']);
         Queue::fake();
 
         $user = User::factory()->create();
@@ -443,5 +414,72 @@ class JpgToPdfApiComponentTest extends TestCase
         $job = FileJob::findOrFail($jobId);
         $this->assertSame($user->id, $job->user_id);
         $this->assertSame(UploadSession::STATUS_CONSUMED, $session->fresh()->status);
+    }
+
+    public function test_commit_rejects_empty_or_duplicate_file_order(): void
+    {
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->call('commitApiUpload', 'unused-session', [])
+            ->assertHasErrors(['files']);
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->call('commitApiUpload', 'unused-session', ['same-id', 'same-id'])
+            ->assertHasErrors(['files']);
+    }
+
+    public function test_commit_rejects_invalid_conversion_options(): void
+    {
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->set('pageSize', 'tabloid')
+            ->call('commitApiUpload', 'unused-session', ['file-1'])
+            ->assertHasErrors(['pageSize']);
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->set('orientation', 'diagonal')
+            ->call('commitApiUpload', 'unused-session', ['file-1'])
+            ->assertHasErrors(['orientation']);
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->set('margin', 51)
+            ->call('commitApiUpload', 'unused-session', ['file-1'])
+            ->assertHasErrors(['margin']);
+    }
+
+    public function test_commit_rejects_corrupt_image_bytes_and_releases_session_claim(): void
+    {
+
+        if (! session()->isStarted()) {
+            session()->start();
+        }
+        $guestKey = hash('sha256', (string) session()->getId());
+        $session = UploadSession::create([
+            'guest_key' => $guestKey,
+            'tool' => 'jpg_to_pdf',
+            'status' => UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 26214400,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $path = config('uploads.directory', 'uploads').'/'.$session->id.'/corrupt.bin';
+        Storage::disk($this->disk)->put($path, 'not a JPEG image');
+        UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'corrupt-client-file',
+            'original_name' => 'corrupt.jpg',
+            'status' => UploadFile::STATUS_STORED,
+            'stored_size' => 16,
+            'detected_mime' => 'image/jpeg',
+            'storage_path' => $path,
+        ]);
+
+        Livewire::test(JpgToPdfComponent::class)
+            ->call('commitApiUpload', $session->id, ['corrupt-client-file'])
+            ->assertHasErrors(['files']);
+
+        $this->assertSame(UploadSession::STATUS_OPEN, $session->fresh()->status);
     }
 }

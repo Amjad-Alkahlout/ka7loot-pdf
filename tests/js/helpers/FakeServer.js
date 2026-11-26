@@ -29,7 +29,7 @@ export class FakeServer {
         max_files: 50,
         max_file_bytes: 50 * 1024 * 1024,
         max_total_bytes: 100 * 1024 * 1024,
-        thumbnails_enabled: tool === 'heic_to_pdf',
+        thumbnails_enabled: ['heic_to_pdf', 'merge_pdf', 'split_pdf', 'compress_pdf'].includes(tool),
         thumbnail_poll_timeout_seconds: this.options.defaultThumbnailPollTimeout,
         ...limits,
       },
@@ -147,6 +147,7 @@ export class FakeServer {
           expires_at: session.expires_at,
           total_stored_size: totalStoredSize,
           stored_file_count: storedFiles.length,
+          limits: session.limits,
           files: filesList,
         }),
       };

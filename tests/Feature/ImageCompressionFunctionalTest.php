@@ -168,4 +168,77 @@ class ImageCompressionFunctionalTest extends TestCase
         $this->assertStringContainsString('could not be', $res['explanation']);
         $this->assertGreaterThan($impossibleTargetBytes, $res['processed_size']);
     }
+
+    public function test_target_priority_changes_the_selected_compression_output(): void
+    {
+        $src = $this->createTestImage($this->tmpDir . '/source_priority.jpg', 800, 600, 'jpeg');
+        $service = new ImageTargetSizeCompressionService();
+        $targetBytes = 12 * 1024;
+
+        $maxQuality = $service->compressToTarget(
+            $src,
+            $this->tmpDir . '/output_max_quality.jpg',
+            $targetBytes,
+            'max_quality'
+        );
+        $smallest = $service->compressToTarget(
+            $src,
+            $this->tmpDir . '/output_smallest.jpg',
+            $targetBytes,
+            'smallest'
+        );
+
+        $this->assertFileExists($maxQuality['output_path']);
+        $this->assertFileExists($smallest['output_path']);
+        $this->assertTrue(
+            $maxQuality['quality_used'] !== $smallest['quality_used']
+                || $maxQuality['dimensions'] !== $smallest['dimensions'],
+            'The selected priority should affect the quality or dimensions of the output.'
+        );
+    }
+
+    public function test_target_size_input_already_under_target_is_preserved_without_reencoding(): void
+    {
+        $src = $this->createTestImage($this->tmpDir . '/source_under_target.jpg', 320, 240, 'jpeg');
+        $out = $this->tmpDir . '/output_under_target.jpg';
+        $original = file_get_contents($src);
+
+        $result = (new ImageTargetSizeCompressionService())->compressToTarget(
+            $src,
+            $out,
+            filesize($src) + 1,
+            'balanced'
+        );
+
+        $this->assertSame($original, file_get_contents($out));
+        $this->assertSame(0, $result['iterations']);
+        $this->assertSame('achieved', $result['target_status']);
+        $this->assertSame(320, $result['dimensions']['width']);
+        $this->assertSame(240, $result['dimensions']['height']);
+    }
+
+    public function test_jpeg_exif_orientation_is_applied_by_the_existing_processing_pipeline(): void
+    {
+        $source = $this->createTestImage($this->tmpDir . '/source_orientation_base.jpg', 120, 60, 'jpeg');
+        $jpeg = file_get_contents($source);
+        $tiff = "MM\x00\x2A\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00";
+        $exif = "Exif\x00\x00".$tiff;
+        $jpegWithOrientation = substr($jpeg, 0, 2)
+            ."\xFF\xE1"
+            .pack('n', strlen($exif) + 2)
+            .$exif
+            .substr($jpeg, 2);
+        $orientedSource = $this->tmpDir . '/source_orientation.jpg';
+        file_put_contents($orientedSource, $jpegWithOrientation);
+        $this->assertSame(6, exif_read_data($orientedSource)['Orientation'] ?? null);
+
+        $result = (new ImageCompressionService())->compress(
+            $orientedSource,
+            $this->tmpDir . '/output_orientation.jpg',
+            CompressionLevel::RECOMMENDED
+        );
+
+        $this->assertSame(60, $result['width']);
+        $this->assertSame(120, $result['height']);
+    }
 }

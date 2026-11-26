@@ -2,7 +2,7 @@
      x-data="apiUploader({
          tool: 'merge_pdf',
          accept: '.pdf',
-         previews: 'none',
+         previews: 'server',
          messages: @include('livewire.tools.partials.api-uploader.error-code-map')
      })">
     <div class="text-center mb-8">
@@ -32,10 +32,13 @@
         </div>
     @else
         <div wire:key="step-workspace">
-        @if($errors->any())
+        @php
+            $componentErrors = collect($errors->all())->reject(fn($msg) => in_array($msg, $errors->get('auth', [])));
+        @endphp
+        @if($componentErrors->isNotEmpty())
             <div class="max-w-3xl mx-auto mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 shadow-xs">
                 <ul class="list-disc list-inside space-y-1">
-                    @foreach($errors->all() as $error)
+                    @foreach($componentErrors as $error)
                         <li>{{ $error }}</li>
                     @endforeach
                 </ul>
@@ -103,7 +106,7 @@
                 @include('livewire.tools.partials.api-uploader.aggregate-bar')
 
                 <!-- Reorderable File Gallery Grid -->
-                @include('livewire.tools.partials.api-uploader.item-list', ['previews' => 'none'])
+                @include('livewire.tools.partials.api-uploader.item-list', ['previews' => 'server'])
 
                 <!-- 3. COMPACT ADD MORE BAR -->
                 @include('livewire.tools.partials.api-uploader.dropzone', ['compact' => true, 'accept' => '.pdf'])
@@ -133,5 +136,8 @@
             </div>
         </div>
         </div>
+
+        <!-- Larger Page Preview Lightbox / Modal -->
+        @include('livewire.tools.partials.api-uploader.preview-modal')
     @endif
 </div>

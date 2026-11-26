@@ -5,6 +5,7 @@
     file_too_large: @js(__('ui.error_file_too_large_item')),
     max_files_exceeded: @js(__('ui.error_max_files_exceeded')),
     daily_quota_exceeded: @js(__('ui.error_daily_quota_exceeded')),
+    unauthorized: @js(__('ui.clerk_session_invalid')),
     session_invalid: @js(__('ui.error_session_invalid')),
     network_error: @js(__('ui.error_network_error')),
     folders_not_supported: @js(__('ui.error_folders_not_supported')),

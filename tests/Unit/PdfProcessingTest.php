@@ -172,4 +172,55 @@ class PdfProcessingTest extends TestCase
         $reader = new Fpdi();
         $this->assertEquals(2, $reader->setSourceFile($output));
     }
+
+    public function test_jpg_to_pdf_rejects_corrupt_input_instead_of_silently_skipping_it(): void
+    {
+        $service = new JpgToPdfService();
+        $validImage = $this->createSampleJpg('valid.jpg');
+        $corruptImage = $this->testDir . DIRECTORY_SEPARATOR . 'corrupt.jpg';
+        file_put_contents($corruptImage, 'not a JPEG image');
+
+        try {
+            $service->convertImagesToPdf(
+                [$validImage, $corruptImage],
+                $this->testDir . DIRECTORY_SEPARATOR . 'partial.pdf',
+            );
+            $this->fail('A corrupt image must fail the whole conversion.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('not a readable image', $exception->getMessage());
+        }
+    }
+
+    public function test_jpg_to_pdf_rejects_missing_input_instead_of_creating_partial_output(): void
+    {
+        $service = new JpgToPdfService();
+
+        $this->expectException(\RuntimeException::class);
+        $service->convertImagesToPdf(
+            [$this->testDir . DIRECTORY_SEPARATOR . 'missing.jpg'],
+            $this->testDir . DIRECTORY_SEPARATOR . 'partial.pdf',
+        );
+    }
+
+    public function test_jpg_to_pdf_preserves_png_and_webp_input_support(): void
+    {
+        $manager = new ImageManager(new Driver());
+        $pngPath = $this->testDir . DIRECTORY_SEPARATOR . 'input.png';
+        $manager->create(320, 240)->toPng()->save($pngPath);
+
+        $service = new JpgToPdfService();
+        $pngOutput = $this->testDir . DIRECTORY_SEPARATOR . 'png.pdf';
+        $pngResult = $service->convertImagesToPdf([$pngPath], $pngOutput);
+        $this->assertSame(1, $pngResult['total_pages']);
+        $this->assertSame(1, (new Fpdi())->setSourceFile($pngOutput));
+
+        if (function_exists('imagewebp') && function_exists('imagecreatefromwebp')) {
+            $webpPath = $this->testDir . DIRECTORY_SEPARATOR . 'input.webp';
+            $manager->create(320, 240)->toWebp(quality: 85)->save($webpPath);
+            $webpOutput = $this->testDir . DIRECTORY_SEPARATOR . 'webp.pdf';
+            $webpResult = $service->convertImagesToPdf([$webpPath], $webpOutput);
+            $this->assertSame(1, $webpResult['total_pages']);
+            $this->assertSame(1, (new Fpdi())->setSourceFile($webpOutput));
+        }
+    }
 }

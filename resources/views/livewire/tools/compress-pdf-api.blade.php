@@ -3,7 +3,7 @@
          tool: 'compress_pdf',
          accept: '.pdf',
          maxFiles: 1,
-         previews: 'none',
+         previews: 'server',
          messages: @include('livewire.tools.partials.api-uploader.error-code-map')
      })">
     <!-- Header -->
@@ -55,10 +55,13 @@
     <!-- Upload & Workspace State -->
     @else
         <div wire:key="step-workspace">
-            @if ($errors->any())
+            @php
+                $componentErrors = collect($errors->all())->reject(fn($msg) => in_array($msg, $errors->get('auth', [])));
+            @endphp
+            @if ($componentErrors->isNotEmpty())
                 <div class="max-w-2xl mx-auto mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 shadow-xs">
                     <ul class="list-disc list-inside space-y-1">
-                        @foreach ($errors->all() as $error)
+                        @foreach ($componentErrors as $error)
                             <li>{{ $error }}</li>
                         @endforeach
                     </ul>
@@ -77,52 +80,56 @@
                 <div x-show="items.length > 0" class="space-y-6" style="display: none;">
                     <!-- Uploaded File Card -->
                     <template x-for="item in items" :key="item.id">
-                        <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-                            <div class="flex items-center justify-between gap-4">
-                                <div class="flex items-center gap-3 min-w-0">
-                                    <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600 font-bold text-xs uppercase">
-                                        PDF
-                                    </div>
-                                    <div class="min-w-0">
-                                        <h4 class="truncate font-bold text-slate-900 text-sm sm:text-base" :title="item.name" x-text="item.name"></h4>
-                                        <div class="flex items-center gap-2 mt-1">
-                                            <template x-if="item.state === 'stored'">
-                                                <span class="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
-                                                    {{ __('ui.state_uploaded') }}
-                                                </span>
-                                            </template>
-                                            <template x-if="item.state === 'uploading'">
-                                                <span class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700">
-                                                    <span x-text="item.progress + '%'"></span>
-                                                </span>
-                                            </template>
-                                            <template x-if="item.state === 'queued'">
-                                                <span class="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
-                                                    {{ __('ui.queued') }}
-                                                </span>
-                                            </template>
-                                            <template x-if="item.state === 'rejected' || item.state === 'failed_retryable'">
-                                                <span class="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700" x-text="getErrorMessage(item.errorCode)">
-                                                </span>
-                                            </template>
-                                            <span class="text-xs text-slate-400" x-text="formatBytes(item.size)"></span>
-                                        </div>
-                                    </div>
+                        <div :data-id="item.id" class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+                            <div class="flex flex-col sm:flex-row items-center gap-5">
+                                <!-- First-Page Thumbnail -->
+                                <div class="w-32 sm:w-36 shrink-0">
+                                    @include('livewire.tools.partials.api-uploader.thumbnail-cell')
                                 </div>
-                                <button type="button"
-                                        @click="remove(item.id)"
-                                        class="text-xs font-semibold text-rose-600 hover:underline cursor-pointer shrink-0">
-                                    {{ __('ui.clear_all') }}
-                                </button>
-                            </div>
 
-                            <!-- Progress Bar while uploading -->
-                            <template x-if="item.state === 'uploading'">
-                                <div class="mt-3 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                                    <div class="h-full bg-indigo-600 rounded-full transition-all duration-200"
-                                         :style="'width: ' + item.progress + '%'"></div>
+                                <div class="flex-1 min-w-0 w-full">
+                                    <div class="flex items-start justify-between gap-4">
+                                        <div class="min-w-0">
+                                            <h4 class="truncate font-bold text-slate-900 text-sm sm:text-base" :title="item.name" x-text="item.name"></h4>
+                                            <div class="flex items-center gap-2 mt-1.5 flex-wrap">
+                                                <template x-if="item.state === 'stored'">
+                                                    <span class="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
+                                                        {{ __('ui.state_uploaded') }}
+                                                    </span>
+                                                </template>
+                                                <template x-if="item.state === 'uploading'">
+                                                    <span class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700">
+                                                        <span x-text="item.progress + '%'"></span>
+                                                    </span>
+                                                </template>
+                                                <template x-if="item.state === 'queued'">
+                                                    <span class="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
+                                                        {{ __('ui.queued') }}
+                                                    </span>
+                                                </template>
+                                                <template x-if="item.state === 'rejected' || item.state === 'failed_retryable'">
+                                                    <span class="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700" x-text="getErrorMessage(item.errorCode)">
+                                                    </span>
+                                                </template>
+                                                <span class="text-xs text-slate-400" x-text="formatBytes(item.size)"></span>
+                                            </div>
+                                        </div>
+                                        <button type="button"
+                                                @click="remove(item.id)"
+                                                class="text-xs font-semibold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer shrink-0">
+                                            {{ __('ui.clear_all') }}
+                                        </button>
+                                    </div>
+
+                                    <!-- Progress Bar while uploading -->
+                                    <template x-if="item.state === 'uploading'">
+                                        <div class="mt-3 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                                            <div class="h-full bg-indigo-600 rounded-full transition-all duration-200"
+                                                 :style="'width: ' + item.progress + '%'"></div>
+                                        </div>
+                                    </template>
                                 </div>
-                            </template>
+                            </div>
                         </div>
                     </template>
 
@@ -263,5 +270,8 @@
                 </div>
             </div>
         </div>
+
+        <!-- Larger Page Preview Lightbox / Modal -->
+        @include('livewire.tools.partials.api-uploader.preview-modal')
     @endif
 </div>

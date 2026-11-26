@@ -9,6 +9,7 @@ use App\Livewire\Tools\SplitPdfComponent;
 use App\Models\FileJob;
 use App\Models\ProcessedFile;
 use App\Services\File\FileStorageManager;
+use App\Services\Pdf\PdfSplitService;
 use FPDF;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -58,125 +59,115 @@ class SplitPdfRedesignTest extends TestCase
     public function test_split_pdf_page_count_detection(): void
     {
         $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
+        $pageCount = app(PdfSplitService::class)->getPageCount($uploaded->getRealPath());
+        $this->assertSame(12, $pageCount);
 
         Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+            ->set('pageCount', 12)
+            ->set('filename', 'doc12.pdf')
             ->assertSet('pageCount', 12)
-            ->assertSet('filename', 'doc12.pdf')
-            ->assertSee('12 pages')
-            ->assertSee('doc12.pdf');
+            ->assertSet('filename', 'doc12.pdf');
     }
 
     public function test_valid_range_preview_groups(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
-
-        Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+        $component = Livewire::test(SplitPdfComponent::class)
+            ->set('pageCount', 12)
             ->set('mode', 'range')
             ->set('range', '1-5, 8, 10-12')
-            ->assertSet('rangeError', null)
-            ->assertSee('PDF 1')
-            ->assertSee('PDF 2')
-            ->assertSee('PDF 3')
-            ->assertSee('Pages 1-5')
-            ->assertSee('Page 8')
-            ->assertSee('Pages 10-12')
-            ->assertSee('Create 3 PDF files from 12 pages');
+            ->assertSet('rangeError', null);
+
+        $groups = $component->instance()->getSplitGroups();
+        $this->assertCount(3, $groups);
+        $this->assertSame('PDF 1', $groups[0]['label']);
+        $this->assertSame('PDF 2', $groups[1]['label']);
+        $this->assertSame('PDF 3', $groups[2]['label']);
+        $this->assertSame([1, 2, 3, 4, 5], $groups[0]['pages']);
+        $this->assertSame([8], $groups[1]['pages']);
+        $this->assertSame([10, 11, 12], $groups[2]['pages']);
+        $this->assertSame('Create 3 PDF files from 9 pages', $component->instance()->getSubmitSummaryText());
     }
 
     public function test_invalid_range_rejection_out_of_bounds(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
-
         $component = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+            ->set('pageCount', 12)
             ->set('mode', 'range')
             ->set('range', '20');
 
         $this->assertNotNull($component->get('rangeError'));
         $this->assertStringContainsString('20', $component->get('rangeError'));
-        $this->assertEmpty($component->viewData('splitGroups'));
+        $this->assertEmpty($component->instance()->getSplitGroups());
     }
 
     public function test_overlapping_and_duplicate_ranges_rejection(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
-
         $component = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+            ->set('pageCount', 12)
             ->set('mode', 'range')
             ->set('range', '1-5, 3');
 
         $this->assertNotNull($component->get('rangeError'));
         $this->assertStringContainsString('3', $component->get('rangeError'));
-        $this->assertEmpty($component->viewData('splitGroups'));
+        $this->assertEmpty($component->instance()->getSplitGroups());
     }
 
     public function test_invalid_range_interval_rejection(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
-
         $component = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+            ->set('pageCount', 12)
             ->set('mode', 'range')
             ->set('range', '8-3');
 
         $this->assertNotNull($component->get('rangeError'));
-        $this->assertEmpty($component->viewData('splitGroups'));
+        $this->assertEmpty($component->instance()->getSplitGroups());
     }
 
     public function test_every_n_pages_preview_calculation(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
-
-        Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+        $component = Livewire::test(SplitPdfComponent::class)
+            ->set('pageCount', 12)
             ->set('mode', 'every_n')
             ->set('everyN', 5)
-            ->assertSet('everyNError', null)
-            ->assertSee('PDF 1')
-            ->assertSee('Pages 1-5')
-            ->assertSee('PDF 2')
-            ->assertSee('Pages 6-10')
-            ->assertSee('PDF 3')
-            ->assertSee('Pages 11-12')
-            ->assertSee('Create 3 PDF files from 12 pages');
+            ->assertSet('everyNError', null);
+
+        $groups = $component->instance()->getSplitGroups();
+        $this->assertCount(3, $groups);
+        $this->assertSame('PDF 1', $groups[0]['label']);
+        $this->assertSame('PDF 2', $groups[1]['label']);
+        $this->assertSame('PDF 3', $groups[2]['label']);
+        $this->assertSame([1, 2, 3, 4, 5], $groups[0]['pages']);
+        $this->assertSame([6, 7, 8, 9, 10], $groups[1]['pages']);
+        $this->assertSame([11, 12], $groups[2]['pages']);
+        $this->assertSame('Create 3 PDF files from 12 pages', $component->instance()->getSubmitSummaryText());
     }
 
     public function test_extract_all_pages_preview(): void
     {
-        $uploaded = $this->createPdfFixture(12, 'doc12.pdf');
+        $component = Livewire::test(SplitPdfComponent::class)
+            ->set('pageCount', 12)
+            ->set('mode', 'all');
 
-        Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
-            ->set('mode', 'all')
-            ->assertSee('12 pages -> 12 PDF files')
-            ->assertSee('Create 12 PDF files from 12 pages');
+        $groups = $component->instance()->getSplitGroups();
+        $this->assertCount(12, $groups);
+        $this->assertSame('Create 12 PDF files from 12 pages', $component->instance()->getSubmitSummaryText());
     }
 
     public function test_arabic_rtl_rendering(): void
     {
         App::setLocale('ar');
 
-        $uploaded = $this->createPdfFixture(12, 'arabic_doc.pdf');
-
-        Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+        $component = Livewire::test(SplitPdfComponent::class)
+            ->set('pageCount', 12)
             ->set('mode', 'range')
             ->set('range', '1-5, 8, 10-12')
-            ->assertSee('تقسيم PDF')
-            ->assertSee('المستند المرفوع')
-            ->assertSee('معاينة التقسيم المباشرة')
-            ->assertSee('12 صفحة')
-            ->assertSee('إنشاء 3 ملفات PDF من 12 صفحة');
+            ->assertSee('تقسيم ملف PDF')
+            ->assertSee('إعدادات التقسيم');
+
+        $this->assertSame('إنشاء 3 ملفات PDF من 9 صفحة', $component->instance()->getSubmitSummaryText());
 
         // Test Arabic validation message on invalid range
-        $component = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
-            ->set('mode', 'range')
-            ->set('range', '20');
-
+        $component->set('range', '20');
         $this->assertStringContainsString('الصفحة 20 تتجاوز إجمالي عدد صفحات المستند (12)', $component->get('rangeError'));
 
         App::setLocale('en');
@@ -184,10 +175,8 @@ class SplitPdfRedesignTest extends TestCase
 
     public function test_interactive_page_toggle(): void
     {
-        $uploaded = $this->createPdfFixture(5, 'doc5.pdf');
-
         Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $uploaded)
+            ->set('pageCount', 5)
             ->set('mode', 'range')
             ->set('range', '1-2')
             ->call('togglePage', 4) // Add page 4

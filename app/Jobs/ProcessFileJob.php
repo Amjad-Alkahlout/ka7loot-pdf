@@ -391,7 +391,7 @@ class ProcessFileJob implements ShouldQueue
                     if (($meta['compression_method'] ?? 'preset') === 'target') {
                         $targetService = app(PdfTargetSizeCompressionService::class);
                         $targetBytes = (int) ($meta['target_size_bytes'] ?? 500 * 1024);
-                        $priority = $meta['priority'] ?? 'balanced';
+                        $priority = $meta['priority'] ?? $meta['target_priority'] ?? 'balanced';
 
                         $res = $targetService->compressToTarget($source, $outPath, $targetBytes, $priority);
 
@@ -480,7 +480,7 @@ class ProcessFileJob implements ShouldQueue
                     if (($meta['compression_method'] ?? 'preset') === 'target') {
                         $targetService = app(ImageTargetSizeCompressionService::class);
                         $targetBytes = (int) ($meta['target_size_bytes'] ?? 200 * 1024);
-                        $priority = $meta['priority'] ?? 'balanced';
+                        $priority = $meta['target_priority'] ?? $meta['priority'] ?? 'balanced';
 
                         $res = $targetService->compressToTarget($source, $outPath, $targetBytes, $priority);
 

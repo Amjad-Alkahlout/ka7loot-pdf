@@ -2,29 +2,54 @@
 
 namespace App\Livewire\Tools;
 
-use App\Actions\File\DispatchFileJobAction;
-use App\Actions\File\SanitizeUploadedFileAction;
-use App\Enums\JobStatus;
 use App\Enums\ToolType;
-use App\Models\FileJob;
-use App\Services\File\FileStorageManager;
 use App\Services\Pdf\PdfSplitService;
-use App\Services\Pdf\PdfThumbnailService;
 use App\Livewire\Tools\Concerns\UsesApiUploads;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class SplitPdfComponent extends BaseToolComponent
 {
     use UsesApiUploads;
 
-    /** @var \Livewire\Features\SupportFileUploads\TemporaryUploadedFile|null */
-    public $upload = null;
+    public string $filename = '';
+    public int $fileSizeBytes = 0;
+    public string $fileSizeFormatted = '';
+
+    /** Split mode: range, every_n, or all */
+    public string $mode = 'range';
+
+    /** Custom page ranges, e.g. 1-5, 8, 10-12 */
+    public string $range = '1';
+
+    /** Interval for every_n mode */
+    public int|string|null $everyN = 2;
+
+    public ?string $rangeError = null;
+
+    public ?string $everyNError = null;
+
+    /**
+     * Page count is retained for split calculations.
+     */
+    public int $pageCount = 0;
+
+    /**
+     * Map of page number to split group info.
+     *
+     * @var array<int, array<string, mixed>>
+     */
+    public array $pageGroupMap = [];
+
+    /**
+     * Summary text for the split action button.
+     */
+    public string $submitSummaryText = '';
 
     public function mount(): void
     {
         $this->restoreActiveJob();
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
     }
 
     protected function getUploadToolKey(): string
@@ -32,25 +57,44 @@ class SplitPdfComponent extends BaseToolComponent
         return 'split_pdf';
     }
 
-    protected function getUploadDriverFlag(): string
-    {
-        return 'uploads.drivers.split_pdf';
-    }
-
     protected function getToolType(): ToolType
     {
         return ToolType::SPLIT_PDF;
     }
 
-    protected function getUploadDisabledErrorMessage(): string
+    /**
+     * Prepare PDF-specific options using the actual uploaded file.
+     *
+     * @param array<int, array<string, mixed>> $resolvedFiles
+     */
+    protected function prepareOptionsForResolvedFiles(array $resolvedFiles): void
     {
-        return 'API upload driver is not enabled for Split PDF.';
+        if (count($resolvedFiles) !== 1) {
+            throw ValidationException::withMessages([
+                'files' => ['Exactly one PDF file is required for splitting.'],
+            ]);
+        }
+
+        $filePath = $resolvedFiles[0]['absolute_path'];
+
+        $this->pageCount = app(PdfSplitService::class)->getPageCount($filePath);
+
+        if ($this->pageCount < 1) {
+            throw ValidationException::withMessages([
+                'files' => ['The uploaded PDF contains no pages.'],
+            ]);
+        }
     }
 
+    /**
+     * Validate component options prior to committing the upload session.
+     *
+     * @param array<string> $orderedFileIds
+     */
     protected function validateOptionsBeforeCommit(array $orderedFileIds = []): void
     {
         if (count($orderedFileIds) !== 1) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'files' => ['Exactly one PDF file is required for splitting.'],
             ]);
         }
@@ -58,13 +102,13 @@ class SplitPdfComponent extends BaseToolComponent
         $this->validateActiveMode();
 
         if ($this->mode === 'range' && $this->rangeError) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'range' => [$this->rangeError],
             ]);
         }
 
         if ($this->mode === 'every_n' && $this->everyNError) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'everyN' => [$this->everyNError],
             ]);
         }
@@ -72,78 +116,25 @@ class SplitPdfComponent extends BaseToolComponent
 
     protected function buildJobInputMetadata(array $storedFiles, int $totalBytes): array
     {
+        $groups = $this->getSplitGroups();
+
+        $selectedPagesCount = 0;
+        foreach ($groups as $group) {
+            $selectedPagesCount += count($group['pages'] ?? []);
+        }
+
         return [
-            'file'       => $storedFiles[0],
-            'clean_name' => pathinfo($storedFiles[0], PATHINFO_FILENAME),
-            'mode'       => $this->mode,
-            'range'      => $this->range,
-            'every_n'    => $this->everyN,
-            'ip'         => request()->ip(),
+            'file'                => $storedFiles[0],
+            'clean_name'          => pathinfo($storedFiles[0], PATHINFO_FILENAME),
+            'mode'                => $this->mode,
+            'range'               => $this->range,
+            'every_n'             => $this->everyN,
+            'page_count'          => $this->pageCount,
+            'groups_count'        => count($groups),
+            'selected_page_count' => $selectedPagesCount ?: $this->pageCount,
+            'ip'                  => request()->ip(),
         ];
     }
-
-    public string $filename = '';
-    public int $fileSizeBytes = 0;
-    public string $fileSizeFormatted = '';
-    public int $pageCount = 0;
-
-    /** Split mode: 'range', 'every_n', or 'all' */
-    public string $mode = 'range';
-
-    /** Custom page ranges for 'range' mode (e.g. "1-5, 8, 10-12") */
-    public string $range = '1';
-
-    /** Interval for 'every_n' mode */
-    public int $everyN = 2;
-
-    /** Live validation error for range */
-    public ?string $rangeError = null;
-
-    /** Live validation error for everyN */
-    public ?string $everyNError = null;
-
-    public function updatedUpload(): void
-    {
-        $maxPdfKb = config('fileprocessor.limits.max_pdf_size_kb', 51200);
-
-        $this->validate([
-            'upload' => "required|file|max:{$maxPdfKb}",
-        ]);
-
-        if ($this->upload) {
-            $realPath = $this->upload->getRealPath();
-            $this->filename = $this->upload->getClientOriginalName();
-            $this->fileSizeBytes = (int) $this->upload->getSize();
-            $this->fileSizeFormatted = $this->formatFileSize($this->fileSizeBytes);
-
-            try {
-                $pdfSplit = app(PdfSplitService::class);
-                $this->pageCount = $pdfSplit->getPageCount($realPath);
-            } catch (\Throwable $e) {
-                Log::warning("SplitPdfComponent: Failed to read page count: " . $e->getMessage());
-                $this->pageCount = 1;
-            }
-
-            // Set sensible defaults based on page count
-            if ($this->pageCount > 1) {
-                $defaultEnd = min(5, $this->pageCount);
-                $this->range = "1-{$defaultEnd}";
-                $this->everyN = max(1, min(5, (int) ceil($this->pageCount / 2)));
-            } else {
-                $this->range = '1';
-                $this->everyN = 1;
-            }
-
-            // Ensure isolated preview session id is established
-            if (! session()->has('preview_session_id')) {
-                session()->put('preview_session_id', session()->getId());
-            }
-
-            $this->jobStatus = 'uploaded';
-            $this->validateActiveMode();
-        }
-    }
-
 
     public function setMode(string $newMode): void
     {
@@ -156,15 +147,25 @@ class SplitPdfComponent extends BaseToolComponent
     public function updatedRange(): void
     {
         $this->validateRange();
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
     }
 
     public function updatedEveryN(): void
     {
         $this->validateEveryN();
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
+    }
+
+    public function updatedPageCount(): void
+    {
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
     }
 
     /**
-     * Interactive toggle: clicking a page in the grid toggles its inclusion in the range.
+     * Toggle a page in the selected range.
      */
     public function togglePage(int $page): void
     {
@@ -177,30 +178,37 @@ class SplitPdfComponent extends BaseToolComponent
         }
 
         $currentPages = [];
+
         try {
             $pdfSplit = app(PdfSplitService::class);
-            $currentPages = $pdfSplit->parsePageRange($this->range, $this->pageCount);
+
+            $currentPages = $pdfSplit->parsePageRange(
+                $this->range,
+                $this->pageCount
+            );
         } catch (\Throwable $e) {
             $currentPages = [];
         }
 
         if (in_array($page, $currentPages, true)) {
-            $currentPages = array_values(array_filter($currentPages, fn($p) => $p !== $page));
+            $currentPages = array_values(
+                array_filter($currentPages, fn ($p) => $p !== $page)
+            );
         } else {
             $currentPages[] = $page;
         }
 
-        if (empty($currentPages)) {
-            $this->range = '';
-        } else {
-            $this->range = $this->buildRangeStringFromPages($currentPages);
-        }
+        $this->range = empty($currentPages)
+            ? ''
+            : $this->buildRangeStringFromPages($currentPages);
 
         $this->validateRange();
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
     }
 
     /**
-     * Validate range mode input with detailed localized error messages.
+     * Validate custom page ranges.
      */
     public function validateRange(): bool
     {
@@ -211,8 +219,10 @@ class SplitPdfComponent extends BaseToolComponent
         }
 
         $trimmed = trim($this->range);
+
         if ($trimmed === '') {
             $this->rangeError = __('tools.split_pdf.error_empty_range');
+
             return false;
         }
 
@@ -223,13 +233,17 @@ class SplitPdfComponent extends BaseToolComponent
 
         foreach ($parts as $part) {
             $part = trim($part);
+
             if ($part === '') {
                 continue;
             }
 
             if (str_contains($part, '-')) {
-                if (!preg_match('/^(\d+)\s*-\s*(\d+)$/', $part, $m)) {
-                    $this->rangeError = __('tools.split_pdf.error_invalid_format', ['part' => $part]);
+                if (! preg_match('/^(\d+)\s*-\s*(\d+)$/', $part, $m)) {
+                    $this->rangeError = __('tools.split_pdf.error_invalid_format', [
+                        'part' => $part,
+                    ]);
+
                     return false;
                 }
 
@@ -237,22 +251,36 @@ class SplitPdfComponent extends BaseToolComponent
                 $end = (int) $m[2];
 
                 if ($start <= 0 || $end <= 0) {
-                    $this->rangeError = __('tools.split_pdf.error_invalid_format', ['part' => $part]);
+                    $this->rangeError = __('tools.split_pdf.error_invalid_format', [
+                        'part' => $part,
+                    ]);
+
                     return false;
                 }
 
                 if ($start > $end) {
-                    $this->rangeError = __('tools.split_pdf.error_invalid_interval', ['part' => $part]);
+                    $this->rangeError = __('tools.split_pdf.error_invalid_interval', [
+                        'part' => $part,
+                    ]);
+
                     return false;
                 }
 
                 if ($start > $this->pageCount) {
-                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', ['page' => $start, 'max' => $this->pageCount]);
+                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', [
+                        'page' => $start,
+                        'max' => $this->pageCount,
+                    ]);
+
                     return false;
                 }
 
                 if ($end > $this->pageCount) {
-                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', ['page' => $end, 'max' => $this->pageCount]);
+                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', [
+                        'page' => $end,
+                        'max' => $this->pageCount,
+                    ]);
+
                     return false;
                 }
 
@@ -260,42 +288,60 @@ class SplitPdfComponent extends BaseToolComponent
                     if (isset($seen[$i])) {
                         $duplicates[] = $i;
                     }
+
                     $seen[$i] = true;
                     $allPages[] = $i;
                 }
             } else {
-                if (!preg_match('/^\d+$/', $part)) {
-                    $this->rangeError = __('tools.split_pdf.error_invalid_format', ['part' => $part]);
+                if (! preg_match('/^\d+$/', $part)) {
+                    $this->rangeError = __('tools.split_pdf.error_invalid_format', [
+                        'part' => $part,
+                    ]);
+
                     return false;
                 }
 
-                $p = (int) $part;
-                if ($p <= 0) {
-                    $this->rangeError = __('tools.split_pdf.error_invalid_format', ['part' => $part]);
+                $page = (int) $part;
+
+                if ($page <= 0) {
+                    $this->rangeError = __('tools.split_pdf.error_invalid_format', [
+                        'part' => $part,
+                    ]);
+
                     return false;
                 }
 
-                if ($p > $this->pageCount) {
-                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', ['page' => $p, 'max' => $this->pageCount]);
+                if ($page > $this->pageCount) {
+                    $this->rangeError = __('tools.split_pdf.error_page_exceeds', [
+                        'page' => $page,
+                        'max' => $this->pageCount,
+                    ]);
+
                     return false;
                 }
 
-                if (isset($seen[$p])) {
-                    $duplicates[] = $p;
+                if (isset($seen[$page])) {
+                    $duplicates[] = $page;
                 }
-                $seen[$p] = true;
-                $allPages[] = $p;
+
+                $seen[$page] = true;
+                $allPages[] = $page;
             }
         }
 
-        if (!empty($duplicates)) {
+        if (! empty($duplicates)) {
             $dupStr = implode(', ', array_unique($duplicates));
-            $this->rangeError = __('tools.split_pdf.error_duplicate_pages', ['pages' => $dupStr]);
+
+            $this->rangeError = __('tools.split_pdf.error_duplicate_pages', [
+                'pages' => $dupStr,
+            ]);
+
             return false;
         }
 
         if (empty($allPages)) {
             $this->rangeError = __('tools.split_pdf.error_empty_range');
+
             return false;
         }
 
@@ -303,7 +349,7 @@ class SplitPdfComponent extends BaseToolComponent
     }
 
     /**
-     * Validate every_n mode input.
+     * Validate every_n mode.
      */
     public function validateEveryN(): bool
     {
@@ -314,8 +360,12 @@ class SplitPdfComponent extends BaseToolComponent
         }
 
         $n = (int) $this->everyN;
+
         if ($n < 1 || $n > $this->pageCount) {
-            $this->everyNError = __('tools.split_pdf.error_every_n_invalid', ['max' => $this->pageCount]);
+            $this->everyNError = __('tools.split_pdf.error_every_n_invalid', [
+                'max' => $this->pageCount,
+            ]);
+
             return false;
         }
 
@@ -336,9 +386,7 @@ class SplitPdfComponent extends BaseToolComponent
     }
 
     /**
-     * Compute current split groups for live preview.
-     *
-     * @return array<array{id: int, label: string, range: string, pages: array<int>, count: int}>
+     * Generate split groups for the preview.
      */
     public function getSplitGroups(): array
     {
@@ -350,17 +398,25 @@ class SplitPdfComponent extends BaseToolComponent
 
         try {
             if ($this->mode === 'range') {
-                if (!$this->validateRange()) {
+                if (! $this->validateRange()) {
                     return [];
                 }
-                return $pdfSplit->parseRangeGroups($this->range, $this->pageCount);
+
+                return $pdfSplit->parseRangeGroups(
+                    $this->range,
+                    $this->pageCount
+                );
             }
 
             if ($this->mode === 'every_n') {
-                if (!$this->validateEveryN()) {
+                if (! $this->validateEveryN()) {
                     return [];
                 }
-                return $pdfSplit->generateEveryNGroups($this->pageCount, (int) $this->everyN);
+
+                return $pdfSplit->generateEveryNGroups(
+                    $this->pageCount,
+                    (int) $this->everyN
+                );
             }
 
             if ($this->mode === 'all') {
@@ -374,9 +430,7 @@ class SplitPdfComponent extends BaseToolComponent
     }
 
     /**
-     * Build mapping: pageNumber => [groupId, groupLabel, colorIndex]
-     *
-     * @return array<int, array{id: int, label: string, colorIndex: int}>
+     * Map each page to its split group.
      */
     public function getPageGroupMap(): array
     {
@@ -385,8 +439,9 @@ class SplitPdfComponent extends BaseToolComponent
 
         foreach ($groups as $group) {
             $colorIdx = ($group['id'] - 1) % 6;
-            foreach ($group['pages'] as $p) {
-                $map[$p] = [
+
+            foreach ($group['pages'] as $page) {
+                $map[$page] = [
                     'id'         => $group['id'],
                     'label'      => $group['label'],
                     'colorIndex' => $colorIdx,
@@ -398,89 +453,43 @@ class SplitPdfComponent extends BaseToolComponent
     }
 
     /**
-     * Generate concise summary text for the submit button.
+     * Summary for the submit button.
      */
     public function getSubmitSummaryText(): string
     {
         $groups = $this->getSplitGroups();
         $groupCount = count($groups);
 
+        $selectedPagesCount = 0;
+        foreach ($groups as $group) {
+            $selectedPagesCount += count($group['pages'] ?? []);
+        }
+
+        if ($selectedPagesCount === 0) {
+            $selectedPagesCount = $this->pageCount;
+        }
+
         if ($groupCount <= 1) {
             return __('tools.split_pdf.btn_summary_single', [
-                'pages' => $this->pageCount,
+                'pages' => $selectedPagesCount,
             ]);
         }
 
         return __('tools.split_pdf.btn_summary_multiple', [
             'count' => $groupCount,
-            'pages' => $this->pageCount,
+            'pages' => $selectedPagesCount,
         ]);
     }
 
-    public function process(
-        SanitizeUploadedFileAction $sanitizer,
-        FileStorageManager $storage,
-        DispatchFileJobAction $dispatcher
-    ): void {
-        $maxPdfKb = config('fileprocessor.limits.max_pdf_size_kb', 51200);
-
-        $this->validate([
-            'upload' => "required|file|max:{$maxPdfKb}",
-            'mode'   => 'required|in:all,range,every_n',
-        ]);
-
-        if (!$this->validateActiveMode()) {
-            return;
-        }
-
-        $groups = $this->getSplitGroups();
-        if (empty($groups)) {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = __('tools.split_pdf.error_empty_range');
-            return;
-        }
-
-        $this->jobStatus = 'processing';
-        $this->statusMessage = __('ui.status_processing');
-
-        try {
-            $jobId = Str::uuid()->toString();
-            $storage->getJobDirectory($jobId);
-
-            $sanitized = $sanitizer->execute($this->upload, ['application/pdf']);
-            $this->upload->storeAs(config('fileprocessor.storage.temp_path', 'secure_temp') . "/{$jobId}", $sanitized['safe_filename'], config('fileprocessor.storage.disk', 'local'));
-
-            $job = FileJob::create([
-                'id'             => $jobId,
-                'tool_type'      => ToolType::SPLIT_PDF,
-                'status'         => JobStatus::PENDING,
-                'download_token' => Str::random(48),
-                'input_metadata' => [
-                    'file'         => $sanitized['safe_filename'],
-                    'clean_name'   => pathinfo($sanitized['original_name'], PATHINFO_FILENAME),
-                    'mode'         => $this->mode,
-                    'range'        => $this->range,
-                    'every_n'      => (int) $this->everyN,
-                    'page_count'   => $this->pageCount,
-                    'groups_count' => count($groups),
-                    'ip'           => request()->ip(),
-                ],
-                'expires_at'     => now()->addMinutes(config('fileprocessor.retention.job_retention_minutes', 60)),
-            ]);
-
-            $this->fileJobId = $job->id;
-            $dispatcher->execute($job, (int) round($this->upload->getSize() / 1024));
-
-            $this->pollJobStatus();
-        } catch (\Throwable $e) {
-            $this->jobStatus = 'failed';
-            $this->errorMessage = $this->reportToolFailure($e);
-        }
-    }
-
-    public function cancelToolUpload(): void
+    public function getPageGroupMapProperty(): array
     {
-        parent::cancelToolUpload();
+        return $this->getPageGroupMap();
+    }
+
+    public function resetState(): void
+    {
+        parent::resetState();
+
         $this->filename = '';
         $this->fileSizeBytes = 0;
         $this->fileSizeFormatted = '';
@@ -489,53 +498,33 @@ class SplitPdfComponent extends BaseToolComponent
         $this->everyN = 2;
         $this->rangeError = null;
         $this->everyNError = null;
+        $this->pageGroupMap = [];
+        $this->submitSummaryText = '';
+        $this->mode = 'range';
     }
 
-    /**
-     * Generate secure signed temporary preview URL for an uploaded PDF page.
-     */
-    public function getPreviewUrl(int $page, int $dpi = 120): string
+    public function cancelToolUpload(): void
     {
-        if (! $this->upload) {
-            return '';
-        }
+        parent::cancelToolUpload();
 
-        $sessionId = (string) (session()->get('preview_session_id') ?: session()->getId());
-        session()->put('preview_session_id', $sessionId);
-
-        return URL::temporarySignedRoute(
-            'tools.pdf-preview',
-            now()->addHour(),
-            [
-                'filename'   => $this->upload->getFilename(),
-                'page'       => $page,
-                'dpi'        => $dpi,
-                'session_id' => $sessionId,
-            ]
-        );
+        $this->resetState();
     }
-
-    /**
-     * Generate higher-resolution signed URL for crisp inspection of handwritten or fine text.
-     */
-    public function getHighResPreviewUrl(int $page): string
-    {
-        return $this->getPreviewUrl($page, 220);
-    }
-
 
     protected function formatFileSize(int $bytes): string
     {
         if ($bytes >= 1048576) {
             return number_format($bytes / 1048576, 1) . ' MB';
         }
+
         return number_format(max(1, round($bytes / 1024))) . ' KB';
     }
 
     protected function buildRangeStringFromPages(array $pages): string
     {
         sort($pages);
+
         $pages = array_values(array_unique($pages));
+
         if (empty($pages)) {
             return '';
         }
@@ -548,27 +537,31 @@ class SplitPdfComponent extends BaseToolComponent
             if ($pages[$i] === $prev + 1) {
                 $prev = $pages[$i];
             } else {
-                $ranges[] = ($start === $prev) ? (string) $start : "{$start}-{$prev}";
+                $ranges[] = ($start === $prev)
+                    ? (string) $start
+                    : "{$start}-{$prev}";
+
                 $start = $pages[$i];
                 $prev = $start;
             }
         }
 
-        $ranges[] = ($start === $prev) ? (string) $start : "{$start}-{$prev}";
+        $ranges[] = ($start === $prev)
+            ? (string) $start
+            : "{$start}-{$prev}";
 
         return implode(', ', $ranges);
     }
 
     public function render()
     {
-        $view = config('uploads.drivers.split_pdf') === 'api'
-            ? 'livewire.tools.split-pdf-api'
-            : 'livewire.tools.split-pdf-component';
+        $this->pageGroupMap = $this->getPageGroupMap();
+        $this->submitSummaryText = $this->getSubmitSummaryText();
 
-        return view($view, [
+        return view('livewire.tools.split-pdf-api', [
             'splitGroups'       => $this->getSplitGroups(),
-            'pageGroupMap'      => $this->getPageGroupMap(),
-            'submitSummaryText' => $this->getSubmitSummaryText(),
+            'pageGroupMap'      => $this->pageGroupMap,
+            'submitSummaryText' => $this->submitSummaryText,
         ])->layout('layouts.app', [
             'title'       => __('tools.split_pdf.title'),
             'description' => __('tools.split_pdf.desc'),

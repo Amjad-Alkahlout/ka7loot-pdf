@@ -2,12 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Pdf\PdfSplitService;
+use App\Services\Pdf\PdfThumbnailService;
 use App\Jobs\GenerateUploadThumbnailJob;
 use App\Models\UploadFile;
 use App\Models\UploadSession;
 use App\Services\File\DailyFileQuotaService;
 use App\Services\Upload\UploadContentValidator;
 use App\Services\Upload\UploadSessionService;
+use App\Services\Upload\UploadThumbnailService;
 use App\Support\SafeDisplayName;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,6 +26,204 @@ class UploadSessionController extends Controller
         protected UploadSessionService $sessionService,
         protected UploadContentValidator $validator
     ) {}
+
+
+
+
+
+    /**
+     * Return PDF page count and a requested batch of page preview URLs.
+     */
+    public function showPdfPages(
+        string $sessionId,
+        string $clientFileId,
+        Request $request,
+        PdfSplitService $splitService
+    ): JsonResponse {
+        $session = $this->findSessionForOwner($sessionId, $request);
+
+        if (! $session || $session->isExpired()) {
+            return response()->json([
+                'error_code' => 'session_not_found',
+                'message' => 'Upload session was not found or has expired.',
+            ], 404);
+        }
+
+        $file = UploadFile::where('upload_session_id', $session->id)
+            ->where(function ($q) use ($clientFileId) {
+                $q->where('client_file_id', $clientFileId)
+                    ->orWhere('id', $clientFileId);
+            })
+            ->first();
+
+        if (! $file || ! in_array($file->status, [UploadFile::STATUS_STORED, UploadFile::STATUS_CONSUMED], true)) {
+            return response()->json([
+                'error_code' => 'file_not_ready',
+                'message' => 'Uploaded PDF is not ready.',
+            ], 404);
+        }
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $relativePath = $file->storage_path
+            ?: (config('uploads.directory', 'uploads').'/'.$session->id.'/'.$file->id.'.bin');
+
+        if (! $disk->exists($relativePath)) {
+            return response()->json([
+                'error_code' => 'file_missing',
+                'message' => 'Uploaded file was not found on storage.',
+            ], 404);
+        }
+
+        $sourcePath = $disk->path($relativePath);
+
+        if (@file_get_contents($sourcePath, false, null, 0, 5) !== '%PDF-') {
+            return response()->json([
+                'error_code' => 'invalid_pdf',
+                'message' => 'File is not a valid PDF.',
+            ], 422);
+        }
+
+        try {
+            $pageCount = $splitService->getPageCount($sourcePath);
+        } catch (\Throwable) {
+            return response()->json([
+                'error_code' => 'pdf_inspection_failed',
+                'message' => 'Could not inspect PDF pages.',
+            ], 422);
+        }
+
+        $from = max(1, (int) $request->query('from', 1));
+        $limit = min(12, max(1, (int) $request->query('limit', 12)));
+
+        if ($from > $pageCount) {
+            return response()->json([
+                'error_code' => 'page_out_of_bounds',
+                'message' => 'Requested page is outside the document.',
+                'page_count' => $pageCount,
+            ], 404);
+        }
+
+        $last = min($from + $limit - 1, $pageCount);
+
+        $pages = [];
+
+        for ($page = $from; $page <= $last; $page++) {
+            $pages[] = [
+                'page' => $page,
+                'url' => route('uploads.sessions.files.pages.show', [
+                    'session' => $session->id,
+                    'clientFileId' => $file->client_file_id,
+                    'page' => $page,
+                ]),
+            ];
+        }
+
+        return response()->json([
+            'page_count' => $pageCount,
+            'from' => $from,
+            'limit' => $limit,
+            'pages' => $pages,
+            'next_from' => $last < $pageCount ? $last + 1 : null,
+            'has_more' => $last < $pageCount,
+        ]);
+    }
+
+    /**
+     * Generate and serve a specific PDF page preview.
+     */
+    public function showPdfPage(
+        string $sessionId,
+        string $clientFileId,
+        int $page,
+        Request $request,
+        PdfSplitService $splitService,
+        PdfThumbnailService $thumbService
+    ): mixed {
+        $session = $this->findSessionForOwner($sessionId, $request);
+
+        if (! $session || $session->isExpired()) {
+            abort(404, 'Upload session was not found.');
+        }
+
+        $file = UploadFile::where('upload_session_id', $session->id)
+            ->where(function ($q) use ($clientFileId) {
+                $q->where('client_file_id', $clientFileId)
+                    ->orWhere('id', $clientFileId);
+            })
+            ->first();
+
+        if (! $file || ! in_array($file->status, [UploadFile::STATUS_STORED, UploadFile::STATUS_CONSUMED], true)) {
+            abort(404, 'Uploaded PDF is not ready.');
+        }
+
+        $disk = Storage::disk(config('uploads.disk', 'local'));
+        $relativePath = $file->storage_path
+            ?: (config('uploads.directory', 'uploads').'/'.$session->id.'/'.$file->id.'.bin');
+
+        if (! $disk->exists($relativePath)) {
+            abort(404, 'PDF file not found.');
+        }
+
+        $sourcePath = $disk->path($relativePath);
+
+        if (@file_get_contents($sourcePath, false, null, 0, 5) !== '%PDF-') {
+            abort(422, 'Invalid PDF document.');
+        }
+
+        if ($page < 1) {
+            abort(400, 'Page number must be at least 1.');
+        }
+
+        try {
+            $pageCount = $splitService->getPageCount($sourcePath);
+        } catch (\Throwable) {
+            abort(422, 'Could not inspect PDF pages.');
+        }
+
+        if ($page > $pageCount) {
+            abort(404, 'Requested PDF page does not exist.');
+        }
+
+        $dpi = 120;
+        $quality = 85;
+        $contentHash = $file->sha256 ?: hash_file('sha256', $sourcePath);
+
+        $cacheDir = $thumbService->getPreviewCacheDirectory($sourcePath);
+
+        if (! is_dir($cacheDir)) {
+            mkdir($cacheDir, 0755, true);
+        }
+
+        $cachedPath = $thumbService->getCachedPreviewPath(
+            $sourcePath,
+            $page,
+            $dpi,
+            $quality,
+            $contentHash
+        );
+
+        if (! is_file($cachedPath) || filesize($cachedPath) === 0) {
+            $success = $thumbService->renderPageToFile(
+                $sourcePath,
+                $cachedPath,
+                $page,
+                $dpi,
+                $quality
+            );
+
+            if (! $success || ! is_file($cachedPath) || filesize($cachedPath) === 0) {
+                abort(422, 'PDF page preview could not be generated.');
+            }
+        }
+
+        return response()->file($cachedPath, [
+            'Content-Type' => 'image/jpeg',
+            'Cache-Control' => 'private, max-age=3600',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+
 
     /**
      * Create an isolated upload session.
@@ -128,6 +329,13 @@ class UploadSessionController extends Controller
         $storedFiles = $files->where('status', UploadFile::STATUS_STORED);
         $totalStoredSize = (int) $storedFiles->sum('stored_size');
 
+        $previewsEnabled = in_array(
+            $session->tool,
+            config('uploads.previews.enabled_profiles', config('uploads.thumbnails.enabled_profiles', ['heic_to_pdf'])),
+            true
+        );
+        $previewPollTimeoutSeconds = (int) config('uploads.previews.poll_timeout_seconds', config('uploads.thumbnails.poll_timeout_seconds', 45));
+
         return response()->json([
             'id' => (string) $session->id,
             'status' => $session->status,
@@ -135,6 +343,15 @@ class UploadSessionController extends Controller
             'expires_at' => $session->expires_at->toIso8601String(),
             'total_stored_size' => $totalStoredSize,
             'stored_file_count' => $storedFiles->count(),
+            'limits' => [
+                'max_files' => (int) $session->max_files,
+                'max_total_bytes' => (int) $session->max_total_bytes,
+                'max_file_bytes' => (int) $session->max_file_bytes,
+                'previews_enabled' => $previewsEnabled,
+                'preview_poll_timeout_seconds' => $previewPollTimeoutSeconds,
+                'thumbnails_enabled' => $previewsEnabled,
+                'thumbnail_poll_timeout_seconds' => $previewPollTimeoutSeconds,
+            ],
             'files' => $files->map(fn (UploadFile $file) => [
                 'id' => (string) $file->id,
                 'client_file_id' => (string) $file->client_file_id,
@@ -346,6 +563,7 @@ class UploadSessionController extends Controller
                 'stored_size' => (int) $storedFile->stored_size,
                 'detected_mime' => $storedFile->detected_mime,
                 'sha256' => $storedFile->sha256,
+                ...$this->previewResponseFields($storedFile),
             ], 200);
         }
 
@@ -568,8 +786,7 @@ class UploadSessionController extends Controller
             'stored_size' => (int) $fileRecord->stored_size,
             'detected_mime' => $fileRecord->detected_mime,
             'sha256' => $fileRecord->sha256,
-            'preview_status' => $fileRecord->preview_status,
-            'thumb_status' => $fileRecord->preview_status,
+            ...$this->previewResponseFields($fileRecord),
         ], 200);
     }
 
@@ -626,8 +843,12 @@ class UploadSessionController extends Controller
     /**
      * Serve a generated full-resolution JPEG preview for an uploaded file.
      */
-    public function showPreview(string $sessionId, string $clientFileId, Request $request): mixed
-    {
+    public function showPreview(
+        string $sessionId,
+        string $clientFileId,
+        Request $request,
+        UploadThumbnailService $thumbnailService
+    ): mixed {
         $session = $this->findSessionForOwner($sessionId, $request);
         if (! $session) {
             return response()->json([
@@ -651,31 +872,43 @@ class UploadSessionController extends Controller
             ], 404);
         }
 
-        if ($file->preview_status !== UploadFile::PREVIEW_READY) {
-            return response()->json([
-                'error_code' => 'preview_not_ready',
-                'message' => 'Preview is not ready yet.',
-            ], 404);
-        }
-
         $disk = Storage::disk(config('uploads.disk', 'local'));
         $directory = config('uploads.directory', 'uploads').'/'.$session->id;
         $previewRelativePath = $directory.'/'.$file->id.'.preview.jpg';
+        $thumbRelativePath = $directory.'/'.$file->id.'.thumb.jpg';
 
-        if (! $disk->exists($previewRelativePath)) {
-            // Check legacy thumb.jpg fallback
-            $thumbRelativePath = $directory.'/'.$file->id.'.thumb.jpg';
-            if ($disk->exists($thumbRelativePath)) {
-                $previewRelativePath = $thumbRelativePath;
-            } else {
-                return response()->json([
-                    'error_code' => 'preview_missing',
-                    'message' => 'Preview file was not found on disk.',
-                ], 404);
-            }
+        if ($file->thumb_status === UploadFile::THUMB_FAILED) {
+            return response()->json([
+                'error_code' => 'preview_not_ready',
+                'message' => 'Preview generation failed for this file.',
+            ], 404);
         }
 
-        return response()->file($disk->path($previewRelativePath), [
+        if (! $disk->exists($previewRelativePath) && ! $disk->exists($thumbRelativePath)) {
+            if ($file->status === UploadFile::STATUS_STORED) {
+                try {
+                    $derivatives = $thumbnailService->generateThumbnail($file);
+                    $file->update(['thumb_status' => UploadFile::THUMB_READY]);
+                    $previewRelativePath = $derivatives['preview'] ?? $derivatives['thumb'];
+                } catch (\Throwable) {
+                    return response()->json([
+                        'error_code' => 'preview_not_ready',
+                        'message' => 'Preview is not ready yet.',
+                    ], 404);
+                }
+            } else {
+                return response()->json([
+                    'error_code' => 'preview_not_ready',
+                    'message' => 'Preview is not ready yet.',
+                ], 404);
+            }
+        } elseif ($file->thumb_status !== UploadFile::THUMB_READY) {
+            $file->update(['thumb_status' => UploadFile::THUMB_READY]);
+        }
+
+        $serveRelative = $disk->exists($previewRelativePath) ? $previewRelativePath : $thumbRelativePath;
+
+        return response()->file($disk->path($serveRelative), [
             'Content-Type' => 'image/jpeg',
             'Cache-Control' => 'private, max-age=3600',
         ])->setPrivate()->setMaxAge(3600);
@@ -684,8 +917,12 @@ class UploadSessionController extends Controller
     /**
      * Serve a generated JPEG thumbnail for an uploaded file (backward compatibility).
      */
-    public function showThumbnail(string $sessionId, string $clientFileId, Request $request): mixed
-    {
+    public function showThumbnail(
+        string $sessionId,
+        string $clientFileId,
+        Request $request,
+        UploadThumbnailService $thumbnailService
+    ): mixed {
         $session = $this->findSessionForOwner($sessionId, $request);
         if (! $session) {
             return response()->json([
@@ -706,13 +943,6 @@ class UploadSessionController extends Controller
             return response()->json([
                 'error_code' => 'file_not_found',
                 'message' => 'Uploaded file was not found.',
-            ], 404);
-        }
-
-        if ($file->preview_status !== UploadFile::PREVIEW_READY && $file->thumb_status !== UploadFile::THUMB_READY) {
-            return response()->json([
-                'error_code' => 'thumbnail_not_ready',
-                'message' => 'Thumbnail is not ready yet.',
             ], 404);
         }
 
@@ -723,11 +953,33 @@ class UploadSessionController extends Controller
 
         $servePath = $disk->exists($thumbPath) ? $thumbPath : $previewPath;
 
-        if (! $disk->exists($servePath)) {
+        if ($file->thumb_status === UploadFile::THUMB_FAILED) {
             return response()->json([
-                'error_code' => 'thumbnail_missing',
-                'message' => 'Thumbnail file was not found on disk.',
+                'error_code' => 'thumbnail_not_ready',
+                'message' => 'Thumbnail generation failed for this file.',
             ], 404);
+        }
+
+        if (! $disk->exists($servePath)) {
+            if ($file->status === UploadFile::STATUS_STORED) {
+                try {
+                    $derivatives = $thumbnailService->generateThumbnail($file);
+                    $file->update(['thumb_status' => UploadFile::THUMB_READY]);
+                    $servePath = $disk->exists($thumbPath) ? $thumbPath : ($derivatives['thumb'] ?? $derivatives['preview']);
+                } catch (\Throwable) {
+                    return response()->json([
+                        'error_code' => 'thumbnail_not_ready',
+                        'message' => 'Thumbnail is not ready yet.',
+                    ], 404);
+                }
+            } else {
+                return response()->json([
+                    'error_code' => 'thumbnail_not_ready',
+                    'message' => 'Thumbnail is not ready yet.',
+                ], 404);
+            }
+        } elseif ($file->thumb_status !== UploadFile::THUMB_READY) {
+            $file->update(['thumb_status' => UploadFile::THUMB_READY]);
         }
 
         return response()->file($disk->path($servePath), [
@@ -783,5 +1035,28 @@ class UploadSessionController extends Controller
         }
 
         return $session;
+    }
+
+    /**
+     * @return array{preview_status: ?string, preview_url: ?string, thumb_status: ?string, thumb_url: ?string}
+     */
+    protected function previewResponseFields(UploadFile $file): array
+    {
+        $isReady = $file->preview_status === UploadFile::PREVIEW_READY
+            || $file->thumb_status === UploadFile::THUMB_READY;
+
+        $previewUrl = $isReady
+            ? route('uploads.sessions.files.preview', [
+                'session' => $file->upload_session_id,
+                'clientFileId' => $file->client_file_id,
+            ])
+            : null;
+
+        return [
+            'preview_status' => $file->preview_status ?? $file->thumb_status,
+            'preview_url' => $previewUrl,
+            'thumb_status' => $file->thumb_status ?? $file->preview_status,
+            'thumb_url' => $previewUrl,
+        ];
     }
 }

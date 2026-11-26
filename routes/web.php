@@ -3,7 +3,6 @@
 use App\Http\Controllers\AccountController;
 use App\Http\Controllers\ClerkAuthController;
 use App\Http\Controllers\FileDownloadController;
-use App\Http\Controllers\HeicPreviewController;
 use App\Http\Controllers\PdfPreviewController;
 use App\Http\Controllers\PublicShareDownloadController;
 use App\Http\Controllers\UploadSessionController;
@@ -55,7 +54,6 @@ Route::get('/pdf-to-jpg', PdfToJpgComponent::class)->name('tools.pdf-to-jpg');
 Route::get('/pdf-to-png', PdfToPngComponent::class)->name('tools.pdf-to-png');
 Route::get('/jpg-to-pdf', JpgToPdfComponent::class)->name('tools.jpg-to-pdf');
 Route::get('/heic-to-pdf', HeicToPdfComponent::class)->name('tools.heic-to-pdf');
-Route::get('/tools/heic-preview', [HeicPreviewController::class, 'show'])->name('tools.heic-preview');
 Route::get('/tools/pdf-preview', [PdfPreviewController::class, 'show'])->name('tools.pdf-preview');
 Route::get('/tools/signature-preview', [PdfPreviewController::class, 'showSignature'])->name('tools.signature-preview');
 Route::get('/organize-pdf', OrganizePdfComponent::class)->name('tools.organize-pdf');
@@ -232,6 +230,14 @@ Route::prefix('uploads')
             Route::delete('/sessions/{session}/files/{clientFileId}', [UploadSessionController::class, 'deleteFile'])->name('uploads.sessions.files.destroy');
             Route::delete('/sessions/{session}', [UploadSessionController::class, 'destroy'])->name('uploads.sessions.destroy');
         });
+
+        Route::get('/sessions/{session}/files/{clientFileId}/pages', [UploadSessionController::class, 'showPdfPages'])
+            ->middleware('throttle:upload-reads')
+            ->name('uploads.sessions.files.pages');
+
+        Route::get('/sessions/{session}/files/{clientFileId}/pages/{page}', [UploadSessionController::class, 'showPdfPage'])
+            ->middleware('throttle:upload-reads')
+            ->name('uploads.sessions.files.pages.show');
     });
 
 // Gated Dev Upload Harness

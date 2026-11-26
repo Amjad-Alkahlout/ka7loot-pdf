@@ -67,12 +67,12 @@ class Phase1ProgressivePdfTest extends TestCase
         return UploadedFile::fake()->createWithContent($filename, file_get_contents($path));
     }
 
-    public function test_split_pdf_has_no_thumbnails_property_and_remains_under_budget(): void
+    public function test_split_pdf_uses_shared_api_upload_and_keeps_livewire_state_minimal(): void
     {
-        $file = $this->createPdfFixture('split_sample.pdf', 10);
-
         $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file);
+            ->assertViewIs('livewire.tools.split-pdf-api')
+            ->assertSee('tool: \'split_pdf\'', false)
+            ->assertSee('previews: \'server\'', false);
 
         // Verify property is purged
         $this->assertFalse(property_exists($test->instance(), 'thumbnails'));
@@ -82,8 +82,8 @@ class Phase1ProgressivePdfTest extends TestCase
         $this->assertLessThan(5000, strlen($snapshot), 'Split PDF Livewire state snapshot must be under 5 KB');
         $this->assertStringNotContainsString('data:image', $snapshot, 'No base64 data allowed in Livewire state');
 
-        $this->assertEquals(10, $test->get('pageCount'));
-        $this->assertEquals('uploaded', $test->get('jobStatus'));
+        $this->assertEquals(0, $test->get('pageCount'));
+        $this->assertEquals('empty', $test->get('jobStatus'));
     }
 
     public function test_organize_pdf_has_no_thumbnails_property_and_remains_under_budget(): void
@@ -105,22 +105,14 @@ class Phase1ProgressivePdfTest extends TestCase
         $this->assertCount(10, $test->get('pages'));
     }
 
-    public function test_split_pdf_generates_valid_signed_preview_url(): void
+    public function test_split_pdf_preview_profile_uses_shared_thumbnail_pipeline(): void
     {
-        $file = $this->createPdfFixture('split_url.pdf', 3);
+        Livewire::test(SplitPdfComponent::class)
+            ->assertViewIs('livewire.tools.split-pdf-api')
+            ->assertSee('previews: \'server\'', false);
 
-        $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file);
-
-        $url = $test->instance()->getPreviewUrl(2, 120);
-        $this->assertNotEmpty($url);
-        $this->assertStringContainsString('page=2', $url);
-        $this->assertStringContainsString('dpi=120', $url);
-        $this->assertStringContainsString('session_id=', $url);
-        $this->assertStringContainsString('signature=', $url);
-
-        $highResUrl = $test->instance()->getHighResPreviewUrl(2);
-        $this->assertStringContainsString('dpi=220', $highResUrl);
+        $this->assertContains('split_pdf', config('uploads.previews.enabled_profiles'));
+        $this->assertContains('split_pdf', config('uploads.thumbnails.enabled_profiles'));
     }
 
     public function test_organize_pdf_generates_valid_signed_preview_url(): void
@@ -140,10 +132,8 @@ class Phase1ProgressivePdfTest extends TestCase
 
     public function test_split_pdf_interactive_range_and_page_toggle(): void
     {
-        $file = $this->createPdfFixture('split_toggle.pdf', 5);
-
         $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file)
+            ->set('pageCount', 5)
             ->set('mode', 'range')
             ->set('range', '1-3');
 
@@ -165,10 +155,8 @@ class Phase1ProgressivePdfTest extends TestCase
 
     public function test_split_pdf_modes_switching_and_groups(): void
     {
-        $file = $this->createPdfFixture('split_modes.pdf', 6);
-
         $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file);
+            ->set('pageCount', 6);
 
         // Mode A: Range
         $test->call('setMode', 'range')->set('range', '1-2, 5-6');
@@ -260,16 +248,13 @@ class Phase1ProgressivePdfTest extends TestCase
         $this->assertFalse($test->get('pages.1.deleted'));
     }
 
-    public function test_split_pdf_100_page_performance_and_payload(): void
+    public function test_split_pdf_100_page_configuration_keeps_component_state_small(): void
     {
-        $file = $this->createPdfFixture('large_100.pdf', 100);
-
         $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file);
+            ->assertViewIs('livewire.tools.split-pdf-api')
+            ->assertSee('maxFiles: 1', false);
 
-        $this->assertEquals(100, $test->get('pageCount'));
-
-        // Livewire state payload must be under 5 KB even for 100 pages
+        // The shared page-preview API batches page metadata outside Livewire state.
         $snapshot = json_encode($test->instance()->all());
         $this->assertLessThan(5000, strlen($snapshot), '100-page Split PDF Livewire payload must be under 5 KB');
     }
@@ -289,26 +274,11 @@ class Phase1ProgressivePdfTest extends TestCase
         $this->assertLessThan(20000, strlen($snapshot), '100-page Organize PDF Livewire payload must be under 20 KB');
     }
 
-    public function test_preview_endpoint_serves_and_caches_rendered_jpeg(): void
+    public function test_split_pdf_shared_preview_profile_is_enabled(): void
     {
-        $file = $this->createPdfFixture('render_test.pdf', 3);
-
-        $test = Livewire::test(SplitPdfComponent::class)
-            ->set('upload', $file);
-
-        $previewUrl = $test->instance()->getPreviewUrl(1, 120);
-        $sessionId = session()->get('preview_session_id');
-
-        // Make HTTP request as the authorized session
-        $response = $this->withSession(['preview_session_id' => $sessionId])
-            ->get($previewUrl);
-
-        $response->assertStatus(200)
-            ->assertHeader('Content-Type', 'image/jpeg')
-            ->assertHeader('X-Content-Type-Options', 'nosniff');
-
-        $this->assertFileExists($response->getFile()->getPathname());
-        $this->assertGreaterThan(0, filesize($response->getFile()->getPathname()));
+        $this->assertContains('split_pdf', config('uploads.previews.enabled_profiles'));
+        $this->assertSame('thumbnails', config('uploads.previews.queue'));
+        $this->assertContains('split_pdf', config('uploads.thumbnails.enabled_profiles'));
     }
 
 }

@@ -3,9 +3,10 @@
          tool: 'compress_image',
          accept: '.jpg,.jpeg,.png,.webp',
          maxFiles: 1,
-         previews: 'local',
+         previews: 'server',
          messages: @include('livewire.tools.partials.api-uploader.error-code-map')
-     })">
+     })"
+     x-effect="if (items.length === 1 && $wire.compressionMethod === 'target' && !$wire.targetValue) { const sizeKb = Number(items[0].size) / 1024; if (Number.isFinite(sizeKb) && sizeKb > 0) { const unit = sizeKb > 1024 ? 'mb' : 'kb'; const value = unit === 'mb' ? (sizeKb / 1024 * 0.5).toFixed(1) : String(Math.max(20, Math.round(sizeKb * 0.5))); $wire.set('targetUnit', unit).then(() => $wire.set('targetValue', value)); } }">
     <!-- Header -->
     <div class="text-center mb-8">
         <h1 class="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">{{ __('tools.compress_image.title') }}</h1>
@@ -71,6 +72,7 @@
                 <!-- 1. Dropzone when empty -->
                 <div x-show="items.length === 0">
                     @include('livewire.tools.partials.api-uploader.dropzone', ['compact' => false, 'accept' => '.jpg,.jpeg,.png,.webp'])
+                    <p class="mt-3 text-center text-xs text-slate-500">{{ __('ui.max_size_hint', ['size' => $this->getMaxImageSizeMb()]) }}</p>
                 </div>
 
                 <!-- 2. Workspace when file is selected -->
@@ -81,9 +83,14 @@
                             <div class="md:col-span-5 flex flex-col items-center">
                                 <div class="relative w-full aspect-4/3 rounded-2xl bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shadow-inner">
                                     <template x-if="item.previewUrl">
-                                        <img :src="item.previewUrl"
-                                             :alt="item.name"
-                                             class="max-h-full max-w-full object-contain relative z-10 transition-transform duration-200 hover:scale-105">
+                                        <button type="button"
+                                                @click="openPreview(item.previewUrl, item.name, item.size >= 1048576 ? (item.size / 1048576).toFixed(1) + ' MB' : (item.size / 1024).toFixed(1) + ' KB')"
+                                                title="{{ __('ui.click_to_preview') }}"
+                                                class="h-full w-full flex items-center justify-center cursor-zoom-in">
+                                            <img :src="item.previewUrl"
+                                                 :alt="item.name"
+                                                 class="max-h-full max-w-full object-contain relative z-10 transition-transform duration-200 hover:scale-105">
+                                        </button>
                                     </template>
                                     <template x-if="!item.previewUrl">
                                         <div class="flex flex-col items-center justify-center text-slate-400 p-4">
@@ -249,4 +256,6 @@
             </div>
         </div>
     @endif
+
+    @include('livewire.tools.partials.api-uploader.preview-modal')
 </div>

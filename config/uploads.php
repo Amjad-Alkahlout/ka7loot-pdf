@@ -41,14 +41,14 @@ return [
     |--------------------------------------------------------------------------
     */
     'previews' => [
-        'enabled_profiles' => ['heic_to_pdf'],
+        'enabled_profiles' => ['jpg_to_pdf', 'heic_to_pdf', 'merge_pdf', 'split_pdf', 'compress_pdf', 'compress_image'],
         'queue' => env('UPLOADS_PREVIEW_QUEUE', 'thumbnails'),
         // No-progress timeout window in seconds before client stops preview polling
         'poll_timeout_seconds' => (int) env('UPLOADS_PREVIEW_POLL_TIMEOUT_SECONDS', 45),
     ],
 
     'thumbnails' => [
-        'enabled_profiles' => ['heic_to_pdf'],
+        'enabled_profiles' => ['jpg_to_pdf', 'heic_to_pdf', 'merge_pdf', 'split_pdf', 'compress_pdf', 'compress_image'],
         'queue' => env('UPLOADS_THUMB_QUEUE', 'thumbnails'),
         // No-progress timeout window in seconds before client stops thumbnail polling
         'poll_timeout_seconds' => (int) env('UPLOADS_THUMB_POLL_TIMEOUT_SECONDS', 45),
@@ -136,24 +136,6 @@ return [
             'max_total_bytes' => $imageKb * 1024,
             'max_file_bytes' => $imageKb * 1024,
         ],
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Upload Driver Flags
-    |--------------------------------------------------------------------------
-    |
-    | Per-tool feature flags to enable gradual migration from Livewire native
-    | temporary uploads to the dedicated upload module.
-    |
-    */
-    'drivers' => [
-        'heic_to_pdf' => env('UPLOADS_DRIVER_HEIC_TO_PDF', 'livewire'),
-        'jpg_to_pdf' => env('UPLOADS_DRIVER_JPG_TO_PDF', 'livewire'),
-        'merge_pdf' => env('UPLOADS_DRIVER_MERGE_PDF', 'livewire'),
-        'compress_pdf' => env('UPLOADS_DRIVER_COMPRESS_PDF', 'livewire'),
-        'split_pdf' => env('UPLOADS_DRIVER_SPLIT_PDF', 'livewire'),
-        'compress_image' => env('UPLOADS_DRIVER_COMPRESS_IMAGE', 'livewire'),
     ],
 
     /*

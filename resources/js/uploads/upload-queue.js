@@ -19,19 +19,37 @@ const DEFAULT_PROFILES = {
     maxFiles: 50,
     thumbnailsEnabled: false,
   },
+  compress_image: {
+    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+    maxFileBytes: 25 * 1024 * 1024,
+    maxTotalBytes: 25 * 1024 * 1024,
+    maxFiles: 1,
+    thumbnailsEnabled: true,
+    previewsEnabled: true,
+  },
   merge_pdf: {
     allowedExtensions: ['pdf'],
     maxFileBytes: 50 * 1024 * 1024,
     maxTotalBytes: 100 * 1024 * 1024,
     maxFiles: 50,
-    thumbnailsEnabled: false,
+    thumbnailsEnabled: true,
+    previewsEnabled: true,
   },
   compress_pdf: {
     allowedExtensions: ['pdf'],
     maxFileBytes: 50 * 1024 * 1024,
-    maxTotalBytes: 100 * 1024 * 1024,
-    maxFiles: 50,
-    thumbnailsEnabled: false,
+    maxTotalBytes: 50 * 1024 * 1024,
+    maxFiles: 1,
+    thumbnailsEnabled: true,
+    previewsEnabled: true,
+  },
+  split_pdf: {
+    allowedExtensions: ['pdf'],
+    maxFileBytes: 50 * 1024 * 1024,
+    maxTotalBytes: 50 * 1024 * 1024,
+    maxFiles: 1,
+    thumbnailsEnabled: true,
+    previewsEnabled: true,
   },
 };
 
@@ -87,6 +105,8 @@ export class UploadQueue {
     };
 
     this.sessionId = null;
+    this.sessionConsumed = false;
+    this.generation = 1;
     this.items = [];
     this.subscribers = new Set();
     this.eventListeners = new Map();
@@ -200,6 +220,7 @@ export class UploadQueue {
       const progress = item.state === 'stored' ? 100 : (item.size > 0 ? Math.min(100, Math.round((bytesSent / item.size) * 100)) : 0);
       return Object.freeze({
         id: item.id,
+        clientFileId: item.clientFileId,
         name: item.name,
         size: item.size,
         state: item.state,
@@ -216,21 +237,22 @@ export class UploadQueue {
       });
     });
 
-    const filesTotal = items.length;
-    const filesStored = items.filter((i) => i.state === 'stored').length;
-    const filesFailed = items.filter((i) => i.state === 'rejected' || i.state === 'failed_retryable').length;
-    const bytesTotal = items.reduce(
-      (acc, i) => acc + (i.state !== 'rejected' && i.state !== 'cancelled' ? i.size : 0),
+    const activeItems = items.filter((i) => i.state !== 'cancelled');
+    const filesTotal = activeItems.length;
+    const filesStored = activeItems.filter((i) => i.state === 'stored').length;
+    const filesFailed = activeItems.filter((i) => i.state === 'rejected' || i.state === 'failed_retryable').length;
+    const bytesTotal = activeItems.reduce(
+      (acc, i) => acc + (i.state !== 'rejected' ? i.size : 0),
       0
     );
-    const bytesSent = items.reduce(
-      (acc, i) => acc + (i.state === 'stored' ? i.size : i.bytesSent),
+    const bytesSent = activeItems.reduce(
+      (acc, i) => acc + (i.state === 'stored' ? i.size : (i.bytesSent || 0)),
       0
     );
 
     let phase = 'idle';
-    const hasUploading = items.some((i) => i.state === 'uploading');
-    const hasQueued = items.some((i) => i.state === 'queued');
+    const hasUploading = activeItems.some((i) => i.state === 'uploading');
+    const hasQueued = activeItems.some((i) => i.state === 'queued');
 
     if (filesTotal === 0) {
       phase = 'idle';
@@ -411,7 +433,15 @@ export class UploadQueue {
     this.schedulePump();
   }
 
+  markSessionConsumed() {
+    this.sessionConsumed = true;
+    this.sessionId = null;
+    this.clearStorage();
+  }
+
   cancelAll() {
+    this.generation++;
+
     for (const item of this.items) {
       if (item.inFlightXhr) {
         this.abortItemXhr(item);
@@ -422,11 +452,25 @@ export class UploadQueue {
       item.inFlightXhr = null;
     }
 
-    if (this.sessionId) {
+    if (this.sessionId && !this.sessionConsumed) {
       const sid = this.sessionId;
       this.sessionId = null;
       this.sendDeleteSession(sid).catch(() => {});
+    } else {
+      this.sessionId = null;
     }
+
+    this.items = [];
+    this.sessionConsumed = false;
+    this.sessionFailed = false;
+    this.sessionError = null;
+    this.sessionRetryCount = 0;
+    if (this.sessionRetryTimer) {
+      this.deps.clearTimeout(this.sessionRetryTimer);
+      this.sessionRetryTimer = null;
+    }
+    this.activeSessionPromise = null;
+    this.activeManifestPromise = null;
 
     this.stopThumbnailPolling();
     this.clearStorage();
@@ -590,6 +634,8 @@ export class UploadQueue {
 
     if (!saved || !saved.sessionId) return false;
 
+    const gen = this.generation;
+
     try {
       const res = await this.deps.fetch(`${this.baseUrl}/sessions/${saved.sessionId}`, {
         method: 'GET',
@@ -602,12 +648,41 @@ export class UploadQueue {
       }
 
       const manifest = await res.json();
-      if (!manifest || manifest.status === 'expired' || manifest.status === 'closed') {
+      if (!manifest || manifest.status !== 'open') {
         this.deps.storage.removeItem(key);
         return false;
       }
 
+      if (this.generation !== gen || this.isDestroyed) {
+        return false;
+      }
+
       this.sessionId = manifest.id;
+      if (manifest.limits) {
+        if (typeof manifest.limits.max_files === 'number') {
+          this.profile.maxFiles = manifest.limits.max_files;
+        }
+        if (typeof manifest.limits.max_total_bytes === 'number') {
+          this.profile.maxTotalBytes = manifest.limits.max_total_bytes;
+        }
+        if (typeof manifest.limits.max_file_bytes === 'number') {
+          this.profile.maxFileBytes = manifest.limits.max_file_bytes;
+        }
+        if (typeof manifest.limits.thumbnail_poll_timeout_seconds === 'number') {
+          this.pollTimeoutSeconds = manifest.limits.thumbnail_poll_timeout_seconds;
+        }
+        if (typeof manifest.limits.preview_poll_timeout_seconds === 'number') {
+          this.pollTimeoutSeconds = manifest.limits.preview_poll_timeout_seconds;
+        }
+        if (typeof manifest.limits.thumbnails_enabled === 'boolean') {
+          this.profile.thumbnailsEnabled = manifest.limits.thumbnails_enabled;
+          this.profile.previewsEnabled = manifest.limits.thumbnails_enabled;
+        }
+        if (typeof manifest.limits.previews_enabled === 'boolean') {
+          this.profile.previewsEnabled = manifest.limits.previews_enabled;
+          this.profile.thumbnailsEnabled = manifest.limits.previews_enabled;
+        }
+      }
       const serverFiles = Array.isArray(manifest.files) ? manifest.files : [];
       const serverFileMap = new Map(serverFiles.map((f) => [f.client_file_id, f]));
 
@@ -731,6 +806,8 @@ export class UploadQueue {
     if (this.sessionFailed || this.sessionRetryTimer || this.isDestroyed) return false;
     if (this.activeSessionPromise) return this.activeSessionPromise;
 
+    const gen = this.generation;
+
     this.activeSessionPromise = (async () => {
       try {
         const csrf = typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null;
@@ -758,6 +835,7 @@ export class UploadQueue {
             body: JSON.stringify({ tool: this.tool }),
           });
         } catch (netErr) {
+          if (this.generation !== gen || this.isDestroyed) return false;
           return this.handleSessionFailure({
             status: 0,
             errorCode: 'network_error',
@@ -765,11 +843,16 @@ export class UploadQueue {
           });
         }
 
+        if (this.generation !== gen || this.isDestroyed) {
+          return false;
+        }
+
         if (res.status === 419) {
           if (!this.csrfRefreshedForSession && typeof this.deps.refreshCsrf === 'function') {
             this.csrfRefreshedForSession = true;
             try {
               const freshToken = await this.deps.refreshCsrf();
+              if (this.generation !== gen || this.isDestroyed) return false;
               const newCsrf = (typeof freshToken === 'string' && freshToken.trim().length > 0)
                 ? freshToken.trim()
                 : (typeof this.deps.getCsrf === 'function' ? this.deps.getCsrf() : null);
@@ -784,6 +867,7 @@ export class UploadQueue {
                 body: JSON.stringify({ tool: this.tool }),
               });
             } catch (_) {
+              if (this.generation !== gen || this.isDestroyed) return false;
               return this.enterSessionFailed({
                 status: 419,
                 errorCode: 'csrf_mismatch',
@@ -791,6 +875,7 @@ export class UploadQueue {
               });
             }
           } else {
+            if (this.generation !== gen || this.isDestroyed) return false;
             return this.enterSessionFailed({
               status: 419,
               errorCode: 'csrf_mismatch',
@@ -799,6 +884,9 @@ export class UploadQueue {
           }
         }
 
+        if (this.generation !== gen || this.isDestroyed) {
+          return false;
+        }
 
         if (res.status === 429) {
           let retryAfter = 1;
@@ -809,16 +897,20 @@ export class UploadQueue {
           }
           this.sessionRetryTimer = this.deps.setTimeout(() => {
             this.sessionRetryTimer = null;
-            this.pump();
+            if (this.generation === gen && !this.isDestroyed) {
+              this.pump();
+            }
           }, retryAfter * 1000);
           return false;
         }
 
         if (res.status === 401 || res.status === 403 || res.status === 404) {
+          if (this.generation !== gen || this.isDestroyed) return false;
           let payload;
           try {
             payload = await res.json();
           } catch (_) {}
+          if (this.generation !== gen || this.isDestroyed) return false;
           return this.enterSessionFailed({
             status: res.status,
             errorCode: payload?.error_code || (res.status === 404 ? 'session_not_found' : 'unauthorized'),
@@ -827,10 +919,12 @@ export class UploadQueue {
         }
 
         if (res.status >= 400 && res.status < 500) {
+          if (this.generation !== gen || this.isDestroyed) return false;
           let payload;
           try {
             payload = await res.json();
           } catch (_) {}
+          if (this.generation !== gen || this.isDestroyed) return false;
           const errCode = payload?.error_code || 'invalid_request';
           for (const item of this.items) {
             if (item.state === 'queued') {
@@ -843,10 +937,12 @@ export class UploadQueue {
         }
 
         if (!res.ok || res.status >= 500) {
+          if (this.generation !== gen || this.isDestroyed) return false;
           let payload;
           try {
             payload = await res.json();
           } catch (_) {}
+          if (this.generation !== gen || this.isDestroyed) return false;
           return this.handleSessionFailure({
             status: res.status,
             errorCode: payload?.error_code || 'server_error',
@@ -858,11 +954,16 @@ export class UploadQueue {
         try {
           data = await res.json();
         } catch (_) {
+          if (this.generation !== gen || this.isDestroyed) return false;
           return this.handleSessionFailure({
             status: res.status || 500,
             errorCode: 'invalid_json',
             message: 'Invalid JSON response from session creation',
           });
+        }
+
+        if (this.generation !== gen || this.isDestroyed) {
+          return false;
         }
 
         this.sessionId = data.id;
@@ -927,6 +1028,9 @@ export class UploadQueue {
   }
 
   enterSessionFailed({ status, errorCode, message }) {
+    if (this.sessionFailed) {
+      return false;
+    }
     this.sessionFailed = true;
     this.sessionError = { status, errorCode, message };
     if (this.sessionRetryTimer) {
@@ -941,6 +1045,7 @@ export class UploadQueue {
 
   async startUpload(item) {
     if (item.state !== 'queued' || this.isDestroyed || !this.sessionId) return;
+    const gen = this.generation;
 
     item.state = 'uploading';
     item.phase = 'sending';
@@ -958,7 +1063,7 @@ export class UploadQueue {
       } catch (_) {}
     }
 
-    if (item.currentAttemptId !== attemptId || item.state !== 'uploading' || this.isDestroyed) {
+    if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state !== 'uploading' || this.isDestroyed) {
       return;
     }
 
@@ -983,7 +1088,7 @@ export class UploadQueue {
     const resetSendTimer = () => {
       this.clearItemTimer(item, 'sendTimer');
       item.sendTimer = this.deps.setTimeout(() => {
-        if (item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'sending') {
+        if (this.generation === gen && item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'sending') {
           this.stats.sendStalls++;
           this.stats.stallReconciles++;
           this.reconcile(item, attemptId).catch(() => {});
@@ -995,7 +1100,7 @@ export class UploadQueue {
       this.clearItemTimer(item, 'awaitTimer');
       item.awaitStartedAt = this.deps.now();
       item.awaitTimer = this.deps.setTimeout(() => {
-        if (item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'awaiting_response') {
+        if (this.generation === gen && item.currentAttemptId === attemptId && item.state === 'uploading' && item.phase === 'awaiting_response') {
           this.stats.awaitTimeouts++;
           this.stats.stallReconciles++;
           this.reconcile(item, attemptId).catch(() => {});
@@ -1007,7 +1112,7 @@ export class UploadQueue {
 
     if (xhr.upload) {
       xhr.upload.onprogress = (event) => {
-        if (item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
+        if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
         item.bytesSent = event.loaded;
         if (event.lengthComputable && event.loaded >= event.total && event.total > 0 && item.phase !== 'awaiting_response') {
           item.phase = 'awaiting_response';
@@ -1020,7 +1125,7 @@ export class UploadQueue {
       };
 
       xhr.upload.onload = () => {
-        if (item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
+        if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state !== 'uploading') return;
         if (item.phase !== 'awaiting_response') {
           item.phase = 'awaiting_response';
           this.clearItemTimer(item, 'sendTimer');
@@ -1031,7 +1136,7 @@ export class UploadQueue {
     }
 
     xhr.onload = () => {
-      if (item.currentAttemptId !== attemptId) return;
+      if (this.generation !== gen || item.currentAttemptId !== attemptId) return;
       if (item.state === 'stored') return;
       if (item.state === 'cancelled') {
         this.sendIdempotentDelete(item.clientFileId).catch(() => {});
@@ -1172,21 +1277,21 @@ export class UploadQueue {
     };
 
     xhr.onerror = () => {
-      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
+      if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
       this.reconcile(item, attemptId, true);
     };
 
     xhr.ontimeout = () => {
-      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
+      if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
       this.reconcile(item, attemptId, true);
     };
 
     xhr.onabort = () => {
-      if (item.currentAttemptId !== attemptId || item.state === 'stored') return;
+      if (this.generation !== gen || item.currentAttemptId !== attemptId || item.state === 'stored') return;
       this.clearItemTimers(item);
       item.inFlightXhr = null;
     };
@@ -1196,7 +1301,8 @@ export class UploadQueue {
   }
 
   async reconcile(item, attemptId, networkFailed = false) {
-    if (item.state === 'stored' || (item.currentAttemptId !== attemptId && item.state !== 'uploading')) return;
+    const gen = this.generation;
+    if (this.generation !== gen || item.state === 'stored' || (item.currentAttemptId !== attemptId && item.state !== 'uploading')) return;
 
     this.stats.reconcileRequests++;
 
@@ -1206,6 +1312,8 @@ export class UploadQueue {
     } catch (e) {
       manifest = null;
     }
+
+    if (this.generation !== gen || item.state === 'stored' || (item.currentAttemptId !== attemptId && item.state !== 'uploading')) return;
 
     if (!manifest || !Array.isArray(manifest.files)) {
       if (networkFailed) {
@@ -1263,7 +1371,7 @@ export class UploadQueue {
       if (elapsed < this.maxAwaitMs) {
         this.clearItemTimer(item, 'awaitTimer');
         item.awaitTimer = this.deps.setTimeout(() => {
-          if (item.currentAttemptId === attemptId && item.state === 'uploading') {
+          if (this.generation === gen && !this.isDestroyed && item.currentAttemptId === attemptId && item.state === 'uploading') {
             this.stats.awaitTimeouts++;
             this.stats.stallReconciles++;
             this.reconcile(item, attemptId).catch(() => {});
@@ -1310,11 +1418,22 @@ export class UploadQueue {
     if (!this.sessionId) return null;
 
     this.activeManifestPromise = (async () => {
+      let authToken = null;
+      if (typeof this.deps.getAuthToken === 'function') {
+        try {
+          authToken = await this.deps.getAuthToken();
+        } catch (_) {}
+      }
+      const headers = { Accept: 'application/json' };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const res = await this.deps.fetch(`${this.baseUrl}/sessions/${this.sessionId}`, {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers,
           });
           if (res.status === 404 || res.status === 410) {
             this.emit('session_invalid', { status: res.status });
@@ -1340,9 +1459,16 @@ export class UploadQueue {
   async sendIdempotentDelete(clientFileId) {
     if (!this.sessionId || !clientFileId) return;
     try {
+      let authToken = null;
+      if (typeof this.deps.getAuthToken === 'function') {
+        try {
+          authToken = await this.deps.getAuthToken();
+        } catch (_) {}
+      }
       const csrf = this.deps.getCsrf();
       const headers = { Accept: 'application/json' };
       if (csrf) headers['X-XSRF-TOKEN'] = csrf;
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
 
       await this.deps.fetch(`${this.baseUrl}/sessions/${this.sessionId}/files/${clientFileId}`, {
         method: 'DELETE',
@@ -1354,9 +1480,16 @@ export class UploadQueue {
   async sendDeleteSession(sessionId) {
     if (!sessionId) return;
     try {
+      let authToken = null;
+      if (typeof this.deps.getAuthToken === 'function') {
+        try {
+          authToken = await this.deps.getAuthToken();
+        } catch (_) {}
+      }
       const csrf = this.deps.getCsrf();
       const headers = { Accept: 'application/json' };
       if (csrf) headers['X-XSRF-TOKEN'] = csrf;
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
 
       await this.deps.fetch(`${this.baseUrl}/sessions/${sessionId}`, {
         method: 'DELETE',
@@ -1408,8 +1541,10 @@ export class UploadQueue {
               const sfUrl = sf.preview_url || sf.thumb_url;
 
               if (
-                (item.previewStatus === 'pending' || item.thumbStatus === 'pending') &&
-                (sfStatus === 'ready' || sfStatus === 'failed')
+                ((item.previewStatus === 'pending' || item.thumbStatus === 'pending') &&
+                  (sfStatus === 'ready' || sfStatus === 'failed')) ||
+                (sfStatus === 'ready' && (!item.previewUrl || !item.thumbUrl)) ||
+                (sfUrl && (!item.previewUrl || !item.thumbUrl))
               ) {
                 item.previewStatus = sf.preview_status || sf.thumb_status || sfStatus;
                 item.thumbStatus = sf.thumb_status || sf.preview_status || sfStatus;

@@ -66,6 +66,20 @@ let cachedClerkToken = null;
 let cachedClerkTokenExpiresAt = 0;
 let inFlightTokenPromise = null;
 
+const parseTokenExpMs = (rawToken) => {
+    if (!rawToken || typeof rawToken !== 'string') return 0;
+    try {
+        const parts = rawToken.split('.');
+        if (parts.length === 3) {
+            const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+            return (payload.exp || 0) * 1000;
+        }
+    } catch {
+        return 0;
+    }
+    return 0;
+};
+
 const getFreshClerkToken = async (session) => {
     if (!session) return null;
     if (cachedClerkToken && Date.now() < cachedClerkTokenExpiresAt) {
@@ -77,23 +91,34 @@ const getFreshClerkToken = async (session) => {
 
     inFlightTokenPromise = (async () => {
         try {
-            const token = await session.getToken();
-            if (token) {
-                try {
-                    const parts = token.split('.');
-                    if (parts.length === 3) {
-                        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-                        const expMs = (payload.exp || 0) * 1000;
-                        if (expMs > Date.now()) {
-                            cachedClerkToken = token;
-                            cachedClerkTokenExpiresAt = Math.min(expMs - 5000, Date.now() + 50000);
-                            return token;
-                        }
+            let token = null;
+            if (typeof session.getToken === 'function') {
+                token = await session.getToken();
+            }
+
+            let expMs = parseTokenExpMs(token);
+
+            // If token is missing, expired, or expiring within 10s, force a fresh token from Clerk API
+            if (!token || expMs <= Date.now() || (expMs - Date.now() < 10000)) {
+                if (typeof session.getToken === 'function') {
+                    const freshToken = await session.getToken({ skipCache: true });
+                    if (freshToken) {
+                        token = freshToken;
+                        expMs = parseTokenExpMs(token);
                     }
-                } catch {
+                }
+            }
+
+            if (token) {
+                if (expMs === 0 || expMs > Date.now()) {
+                    cachedClerkToken = token;
+                    cachedClerkTokenExpiresAt = expMs > 0
+                        ? Math.min(expMs - 5000, Date.now() + 50000)
+                        : Date.now() + 50000;
                     return token;
                 }
             }
+
             cachedClerkToken = null;
             cachedClerkTokenExpiresAt = 0;
             return null;
@@ -121,11 +146,17 @@ window.fetch = async (input, init = {}) => {
         if (sameOrigin && session) {
             const token = await getFreshClerkToken(session);
             if (token) {
-                const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
-                if (!headers.has('Authorization')) {
-                    headers.set('Authorization', `Bearer ${token}`);
+                if (input instanceof Request) {
+                    if (!input.headers.has('Authorization')) {
+                        input.headers.set('Authorization', `Bearer ${token}`);
+                    }
+                } else {
+                    const headers = new Headers(init.headers);
+                    if (!headers.has('Authorization')) {
+                        headers.set('Authorization', `Bearer ${token}`);
+                    }
+                    init = { ...init, headers };
                 }
-                init = { ...init, headers };
             }
         }
     } catch {
@@ -203,7 +234,12 @@ if (clerkConfig.publishableKey) {
         };
 
         const syncSession = async () => {
-            const token = await clerk.session?.getToken();
+            let token = null;
+            if (typeof getFreshClerkToken === 'function' && clerk.session) {
+                token = await getFreshClerkToken(clerk.session);
+            } else if (typeof clerk.session?.getToken === 'function') {
+                token = await clerk.session.getToken();
+            }
             if (!token) return null;
 
             const response = await nativeFetch(clerkConfig.syncUrl, {
@@ -223,6 +259,8 @@ if (clerkConfig.publishableKey) {
             const result = await response.json();
             return result.authenticated === true;
         };
+
+        window.__syncClerkSession = syncSession;
 
         let syncInProgress = false;
         const triggerSyncIfNecessary = async (user) => {

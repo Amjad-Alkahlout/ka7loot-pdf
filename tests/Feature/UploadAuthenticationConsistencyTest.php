@@ -45,10 +45,6 @@ class UploadAuthenticationConsistencyTest extends TestCase
         Config::set('fileprocessor.daily_quota.authenticated', 50);
         Config::set('uploads.drivers.heic_to_pdf', 'api');
         Config::set('uploads.driver_heic_to_pdf', 'api');
-        Config::set('uploads.drivers.jpg_to_pdf', 'api');
-        Config::set('uploads.driver_jpg_to_pdf', 'api');
-        Config::set('uploads.drivers.merge_pdf', 'api');
-        Config::set('uploads.driver_merge_pdf', 'api');
     }
 
     protected function buildSyntheticHeic(int $w = 4032, int $h = 3024): string
@@ -609,4 +605,177 @@ class UploadAuthenticationConsistencyTest extends TestCase
             'input_metadata' => ['files' => array_fill(0, 25, 'file.heic')],
         ]);
     }
+
+    public function test_valid_laravel_session_with_expired_clerk_cookie_allows_thumbnail_request_as_image_jpeg(): void
+    {
+        $user = User::factory()->create(['clerk_id' => 'user_clerk_thumb_test']);
+        $this->actingAs($user);
+
+        $sessionId = (string) \Illuminate\Support\Str::uuid();
+        $session = UploadSession::create([
+            'id' => $sessionId,
+            'user_id' => $user->id,
+            'tool' => 'merge_pdf',
+            'status' => 'active',
+            'max_files' => 50,
+            'max_file_bytes' => 100 * 1024 * 1024,
+            'max_total_bytes' => 500 * 1024 * 1024,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $fileId = (string) \Illuminate\Support\Str::uuid();
+        $file = UploadFile::create([
+            'id' => $fileId,
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-file-thumb-1',
+            'original_name' => 'document.pdf',
+            'declared_size' => 1024,
+            'stored_size' => 1024,
+            'detected_mime' => 'application/pdf',
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_READY,
+            'storage_path' => 'uploads/'.$sessionId.'/'.$fileId.'.pdf',
+        ]);
+
+        $disk = Storage::disk($this->disk);
+        $thumbPath = 'uploads/'.$sessionId.'/'.$fileId.'.thumb.jpg';
+        $disk->put($thumbPath, $this->buildSyntheticJpeg());
+
+        $service = Mockery::mock(ClerkSessionService::class);
+        $service->shouldReceive('token')->zeroOrMoreTimes()->andReturn('expired-jwt');
+        $service->shouldReceive('resolve')->with('expired-jwt')->andThrow(new InvalidClerkSessionException('Expired token'));
+        $service->shouldReceive('forgetProfile')->zeroOrMoreTimes();
+        $this->app->instance(ClerkSessionService::class, $service);
+
+        $response = $this->withUnencryptedCookie('__session', 'expired-jwt')
+            ->get('/uploads/sessions/'.$sessionId.'/files/client-file-thumb-1/thumbnail');
+
+        $response->assertStatus(200);
+        $this->assertStringContainsString('image/jpeg', (string) $response->headers->get('Content-Type'));
+        $this->assertStringContainsString('private', (string) $response->headers->get('Cache-Control'));
+        $this->assertTrue(Auth::check(), 'Valid Laravel session must not be destroyed by expired Clerk cookie.');
+        $this->assertSame($user->id, Auth::id());
+    }
+
+    public function test_valid_laravel_session_with_expired_clerk_cookie_allows_preview_request_as_image_jpeg(): void
+    {
+        $user = User::factory()->create(['clerk_id' => 'user_clerk_preview_test']);
+        $this->actingAs($user);
+
+        $sessionId = (string) \Illuminate\Support\Str::uuid();
+        $session = UploadSession::create([
+            'id' => $sessionId,
+            'user_id' => $user->id,
+            'tool' => 'merge_pdf',
+            'status' => 'active',
+            'max_files' => 50,
+            'max_file_bytes' => 100 * 1024 * 1024,
+            'max_total_bytes' => 500 * 1024 * 1024,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $fileId = (string) \Illuminate\Support\Str::uuid();
+        $file = UploadFile::create([
+            'id' => $fileId,
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-file-prev-1',
+            'original_name' => 'document.pdf',
+            'declared_size' => 1024,
+            'stored_size' => 1024,
+            'detected_mime' => 'application/pdf',
+            'status' => UploadFile::STATUS_STORED,
+            'thumb_status' => UploadFile::THUMB_READY,
+            'storage_path' => 'uploads/'.$sessionId.'/'.$fileId.'.pdf',
+        ]);
+
+        $disk = Storage::disk($this->disk);
+        $previewPath = 'uploads/'.$sessionId.'/'.$fileId.'.preview.jpg';
+        $disk->put($previewPath, $this->buildSyntheticJpeg());
+
+        $service = Mockery::mock(ClerkSessionService::class);
+        $service->shouldReceive('token')->zeroOrMoreTimes()->andReturn('expired-jwt');
+        $service->shouldReceive('resolve')->with('expired-jwt')->andThrow(new InvalidClerkSessionException('Expired token'));
+        $service->shouldReceive('forgetProfile')->zeroOrMoreTimes();
+        $this->app->instance(ClerkSessionService::class, $service);
+
+        $response = $this->withUnencryptedCookie('__session', 'expired-jwt')
+            ->get('/uploads/sessions/'.$sessionId.'/files/client-file-prev-1/preview');
+
+        $response->assertStatus(200);
+        $this->assertStringContainsString('image/jpeg', (string) $response->headers->get('Content-Type'));
+        $this->assertTrue(Auth::check(), 'Valid Laravel session must not be destroyed by expired Clerk cookie.');
+        $this->assertSame($user->id, Auth::id());
+    }
+
+    public function test_valid_laravel_session_with_expired_clerk_cookie_allows_manifest_request(): void
+    {
+        $user = User::factory()->create(['clerk_id' => 'user_clerk_manifest_test']);
+        $this->actingAs($user);
+
+        $sessionId = (string) \Illuminate\Support\Str::uuid();
+        $session = UploadSession::create([
+            'id' => $sessionId,
+            'user_id' => $user->id,
+            'tool' => 'merge_pdf',
+            'status' => 'active',
+            'max_files' => 50,
+            'max_file_bytes' => 100 * 1024 * 1024,
+            'max_total_bytes' => 500 * 1024 * 1024,
+            'expires_at' => now()->addMinutes(60),
+        ]);
+
+        $service = Mockery::mock(ClerkSessionService::class);
+        $service->shouldReceive('token')->zeroOrMoreTimes()->andReturn('expired-jwt');
+        $service->shouldReceive('resolve')->with('expired-jwt')->andThrow(new InvalidClerkSessionException('Expired token'));
+        $service->shouldReceive('forgetProfile')->zeroOrMoreTimes();
+        $this->app->instance(ClerkSessionService::class, $service);
+
+        $response = $this->withUnencryptedCookie('__session', 'expired-jwt')
+            ->getJson('/uploads/sessions/'.$sessionId);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('id', $sessionId);
+        $this->assertTrue(Auth::check(), 'Valid Laravel session must remain intact.');
+    }
+
+    public function test_no_valid_laravel_session_with_expired_clerk_cookie_is_rejected_with_401(): void
+    {
+        $service = Mockery::mock(ClerkSessionService::class);
+        $service->shouldReceive('token')->zeroOrMoreTimes()->andReturn('expired-jwt');
+        $service->shouldReceive('resolve')->with('expired-jwt')->andThrow(new InvalidClerkSessionException('Expired token'));
+        $service->shouldReceive('forgetProfile')->zeroOrMoreTimes();
+        $this->app->instance(ClerkSessionService::class, $service);
+
+        $response = $this->withUnencryptedCookie('__session', 'expired-jwt')
+            ->getJson('/uploads/sessions/fake-session');
+
+        $response->assertStatus(401)
+            ->assertJson([
+                'message' => 'Your sign-in session is invalid or expired. Please sign in again.',
+            ]);
+    }
+
+    public function test_valid_bearer_token_belonging_to_different_user_is_rejected(): void
+    {
+        $userA = User::factory()->create(['clerk_id' => 'user_clerk_alice']);
+        $this->actingAs($userA);
+
+        $service = Mockery::mock(ClerkSessionService::class);
+        $service->shouldReceive('token')->zeroOrMoreTimes()->andReturn('bearer-token-bob');
+        $service->shouldReceive('resolve')->with('bearer-token-bob')->andReturn([
+            'subject' => 'user_clerk_bob',
+            'claims' => new \stdClass,
+            'email' => 'bob@example.com',
+            'name' => 'Bob User',
+        ]);
+        $service->shouldReceive('forgetProfile')->zeroOrMoreTimes();
+        $this->app->instance(ClerkSessionService::class, $service);
+
+        $response = $this->withHeader('Authorization', 'Bearer bearer-token-bob')
+            ->getJson('/uploads/sessions/any-session');
+
+        $response->assertStatus(401);
+        $this->assertFalse(Auth::check(), 'Identity mismatch between Bearer token and session must terminate authentication.');
+    }
 }
+

@@ -207,6 +207,8 @@ return array (
     'priority_smallest' => 'تقليل الحجم إلى أقصى حد',
     'estimated_savings' => 'نسبة التخفيض المقدرة',
     'preview_original' => 'الصورة الأصلية',
+    'invalid_dimensions' => 'الملف المرفوع ليس صورة قابلة للقراءة.',
+    'pixel_limit' => 'لا يمكن ضغط الصور التي تتجاوز :max ميجابكسل.',
   ),
   'resize_image' => 
   array (

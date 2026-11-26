@@ -208,6 +208,8 @@ return array (
     'priority_smallest' => 'Aggressive Size Reduction',
     'estimated_savings' => 'Estimated Size Reduction',
     'preview_original' => 'Original Image',
+    'invalid_dimensions' => 'The uploaded file is not a readable image.',
+    'pixel_limit' => 'Images larger than :max megapixels cannot be compressed.',
   ),
   'resize_image' => 
   array (

@@ -1017,12 +1017,21 @@ class UploadModuleFeatureTest extends TestCase
 
         $res = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
         $res->assertStatus(200);
-
+        $res->assertJsonPath('preview_status', UploadFile::THUMB_PENDING)
+            ->assertJsonPath('preview_url', null)
+            ->assertJsonPath('thumb_url', null);
         Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
 
         // 2. Idempotent re-PUT does NOT dispatch again
+        UploadFile::where('upload_session_id', $session->id)
+            ->where('client_file_id', $clientFileId)
+            ->update(['thumb_status' => UploadFile::THUMB_READY]);
+
         $rePutRes = $this->guestCall('PUT', "/uploads/sessions/{$session->id}/files/{$clientFileId}", [], $server, $content);
         $rePutRes->assertStatus(200);
+        $this->assertSame(UploadFile::THUMB_READY, $rePutRes->json('preview_status'));
+        $this->assertNotEmpty($rePutRes->json('preview_url'));
+        $this->assertSame($rePutRes->json('preview_url'), $rePutRes->json('thumb_url'));
 
         Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
 
@@ -1041,7 +1050,7 @@ class UploadModuleFeatureTest extends TestCase
 
         Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
 
-        // 4. merge_pdf PUT does NOT dispatch
+        // 4. merge_pdf PUT dispatches a first-page preview job
         $mergeSession = $this->createGuestSession('merge_pdf');
         $pdfContent = $this->validPdfContent();
         $pdfServer = [
@@ -1055,7 +1064,14 @@ class UploadModuleFeatureTest extends TestCase
         $mergeRes = $this->guestCall('PUT', "/uploads/sessions/{$mergeSession->id}/files/pdf-file-01", [], $pdfServer, $pdfContent);
         $mergeRes->assertStatus(200);
 
-        Queue::assertPushed(GenerateUploadThumbnailJob::class, 1);
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 2);
+
+        // 5. split_pdf PUT dispatches the same preview job
+        $splitSession = $this->createGuestSession('split_pdf');
+        $splitRes = $this->guestCall('PUT', "/uploads/sessions/{$splitSession->id}/files/pdf-file-02", [], $pdfServer, $pdfContent);
+        $splitRes->assertStatus(200);
+
+        Queue::assertPushed(GenerateUploadThumbnailJob::class, 3);
     }
 
     public function test_thumbnail_job_execution_success(): void
@@ -1443,7 +1459,7 @@ class UploadModuleFeatureTest extends TestCase
                 ],
             ]);
 
-        // 2. merge_pdf has thumbnails_enabled = false
+        // 2. merge_pdf has thumbnails_enabled = true
         $mergeRes = $this->guestCall('POST', '/uploads/sessions', [
             'tool' => 'merge_pdf',
         ], ['HTTP_ACCEPT' => 'application/json']);
@@ -1451,8 +1467,41 @@ class UploadModuleFeatureTest extends TestCase
         $mergeRes->assertStatus(201)
             ->assertJson([
                 'limits' => [
-                    'thumbnails_enabled' => false,
+                    'thumbnails_enabled' => true,
                     'thumbnail_poll_timeout_seconds' => 45,
+                ],
+            ]);
+    }
+
+    public function test_session_show_exposes_matching_thumbnail_limits_for_compress_and_split(): void
+    {
+        // 1. compress_pdf session show exposes limits
+        $compSession = $this->createGuestSession('compress_pdf');
+        $compShowRes = $this->guestGet("/uploads/sessions/{$compSession->id}");
+        $compShowRes->assertStatus(200)
+            ->assertJson([
+                'id' => $compSession->id,
+                'tool' => 'compress_pdf',
+                'limits' => [
+                    'thumbnails_enabled' => true,
+                    'previews_enabled' => true,
+                    'thumbnail_poll_timeout_seconds' => 45,
+                    'preview_poll_timeout_seconds' => 45,
+                ],
+            ]);
+
+        // 2. split_pdf session show exposes limits
+        $splitSession = $this->createGuestSession('split_pdf');
+        $splitShowRes = $this->guestGet("/uploads/sessions/{$splitSession->id}");
+        $splitShowRes->assertStatus(200)
+            ->assertJson([
+                'id' => $splitSession->id,
+                'tool' => 'split_pdf',
+                'limits' => [
+                    'thumbnails_enabled' => true,
+                    'previews_enabled' => true,
+                    'thumbnail_poll_timeout_seconds' => 45,
+                    'preview_poll_timeout_seconds' => 45,
                 ],
             ]);
     }

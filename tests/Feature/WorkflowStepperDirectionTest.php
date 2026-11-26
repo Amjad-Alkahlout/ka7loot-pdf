@@ -198,12 +198,12 @@ class WorkflowStepperDirectionTest extends TestCase
         Livewire::test(CompressPdfComponent::class)
             ->assertSeeHtml('dir="rtl"')
             ->assertSeeHtml('right-6 left-auto')
-            ->assertSeeHtml('right: 1.5rem; left: auto; width: 10%;');
+            ->assertSeeHtml('right: 1.5rem; left: auto;');
 
         Livewire::test(SplitPdfComponent::class)
             ->assertSeeHtml('dir="rtl"')
             ->assertSeeHtml('right-6 left-auto')
-            ->assertSeeHtml('right: 1.5rem; left: auto; width: 10%;');
+            ->assertSeeHtml('right: 1.5rem; left: auto;');
 
         // English session
         App::setLocale('en');
@@ -211,12 +211,12 @@ class WorkflowStepperDirectionTest extends TestCase
         Livewire::test(CompressPdfComponent::class)
             ->assertSeeHtml('dir="ltr"')
             ->assertSeeHtml('left-6 right-auto')
-            ->assertSeeHtml('left: 1.5rem; right: auto; width: 10%;');
+            ->assertSeeHtml('left: 1.5rem; right: auto;');
 
         Livewire::test(CompressImageComponent::class)
             ->assertSeeHtml('dir="ltr"')
             ->assertSeeHtml('left-6 right-auto')
-            ->assertSeeHtml('left: 1.5rem; right: auto; width: 10%;');
+            ->assertSeeHtml('left: 1.5rem; right: auto;');
     }
 
     /**

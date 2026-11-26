@@ -49,8 +49,8 @@ class MergePdfPollingAndFlowTest extends TestCase
         Livewire::test(MergePdfComponent::class)
             ->set('jobStatus', 'processing')
             ->set('statusMessage', 'Processing...')
-            ->assertSeeHtml('wire:poll.2500ms="pollJobStatus"')
-            ->assertDontSeeHtml('wire:poll.2500ms=\"pollJobStatus\"');
+            ->assertSeeHtml('wire:poll.keep-alive.2500ms="pollJobStatus"')
+            ->assertDontSeeHtml('wire:poll.keep-alive.2500ms=\"pollJobStatus\"');
     }
 
     public function test_merge_pdf_polling_transitions_to_completed_and_renders_result(): void
@@ -95,18 +95,56 @@ class MergePdfPollingAndFlowTest extends TestCase
 
     public function test_merge_pdf_end_to_end_queued_processing_and_poll(): void
     {
-        // Force queued processing with database driver
         config(['queue.default' => 'database']);
         Config::set('fileprocessor.queues.sync_threshold_size_kb', -1);
+
+        if (! session()->isStarted()) {
+            session()->start();
+        }
+        $guestKey = hash('sha256', (string) session()->getId());
+
+        $session = \App\Models\UploadSession::create([
+            'guest_key' => $guestKey,
+            'tool' => 'merge_pdf',
+            'status' => \App\Models\UploadSession::STATUS_OPEN,
+            'max_files' => 50,
+            'max_total_bytes' => 104857600,
+            'max_file_bytes' => 52428800,
+            'expires_at' => now()->addMinutes(60),
+        ]);
 
         $file1 = $this->createValidPdf('part1.pdf', 'Part 1 Content');
         $file2 = $this->createValidPdf('part2.pdf', 'Part 2 Content');
 
-        // 1. Submit via Livewire
+        $disk = \Illuminate\Support\Facades\Storage::disk(config('uploads.disk', 'local'));
+        $directory = config('uploads.directory', 'uploads') . '/' . $session->id;
+
+        $disk->put("{$directory}/f1.pdf", file_get_contents($file1->getRealPath()));
+        $disk->put("{$directory}/f2.pdf", file_get_contents($file2->getRealPath()));
+
+        \App\Models\UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-1',
+            'original_name' => 'part1.pdf',
+            'status' => \App\Models\UploadFile::STATUS_STORED,
+            'stored_size' => $file1->getSize(),
+            'detected_mime' => 'application/pdf',
+            'storage_path' => "{$directory}/f1.pdf",
+        ]);
+
+        \App\Models\UploadFile::create([
+            'upload_session_id' => $session->id,
+            'client_file_id' => 'client-2',
+            'original_name' => 'part2.pdf',
+            'status' => \App\Models\UploadFile::STATUS_STORED,
+            'stored_size' => $file2->getSize(),
+            'detected_mime' => 'application/pdf',
+            'storage_path' => "{$directory}/f2.pdf",
+        ]);
+
+        // 1. Submit via Livewire commitApiUpload
         $test = Livewire::test(MergePdfComponent::class)
-            ->set('uploads', [$file1, $file2])
-            ->assertSet('jobStatus', 'uploaded')
-            ->call('process')
+            ->call('commitApiUpload', $session->id, ['client-1', 'client-2'])
             ->assertSet('jobStatus', 'processing');
 
         $jobId = $test->get('fileJobId');
